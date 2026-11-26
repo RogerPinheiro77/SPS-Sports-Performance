@@ -95,6 +95,27 @@ Claude Code CLI, só este modo). Pode resolver-se sozinho numa atualização
 futura, sem nada a fazer aqui — vale a pena testar `device_bash` de vez em
 quando para ver se já voltou.
 
+**Atualização (26/11/2026): o mount Plan9 voltou (`device_bash` já funciona), mas
+o `git push` por `device_bash` passou a ter um bloqueio explícito e diferente.**
+Confirmado nesta data: `device_bash` já consegue montar a pasta do clone no PC
+"fabrica" normalmente (`git fetch`/`git status`/`git am` funcionam sem erro de
+Plan9). Mas `git push` a partir de `device_bash` falha sempre com
+`remote: Cowork blocked this request: only git clone, git fetch and plain
+downloads from GitHub work here, not git push, other uploads or Git LFS. To
+push or upload, use a terminal on your own computer.` (HTTP 403) — já não é o
+bloqueio de Plan9/mount, é uma restrição deliberada do lado do Cowork (ambiente
+`device_bash`) a bloquear qualquer `git push`/upload, mesmo com o mount a
+funcionar. Ou seja: `device_bash` agora serve para aplicar o `git am` do patch
+diretamente no clone do PC do Roger (poupa o passo manual a ele), mas o
+`git push` final continua sempre a precisar de um terminal real do Roger — seja
+um terminal qualquer (`cmd`/PowerShell) ali na pasta do clone, seja a CLI do
+Claude Code local já instalada na "fabrica" (ver secção seguinte, caminho
+preferido). Nota lateral apanhada no mesmo incidente: `device_bash` também não
+tem permissão de apagar ficheiros por omissão nessa pasta — um `git am` deixa
+para trás ficheiros `.lock`/`tmp_obj_*` presos (`Operation not permitted`) que
+têm de ser limpos (via `device_request_delete_permission` + `find ... -delete`)
+antes de `git am --skip`/`--continue` conseguir terminar a sessão.
+
 **Enquanto os dois bloqueios acima persistirem**, o fluxo de trabalho é:
 1. Claude faz commit local na sandbox cloud (`git add`/`commit`, nunca
    `push`).
