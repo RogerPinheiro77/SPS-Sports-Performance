@@ -2093,6 +2093,7 @@ function renderDashboard(){
       border:4px solid transparent;border-top-color:var(--bg4,#232942)
     }
   </style>
+  ${_hydraDashBannerHtml()}
   <!-- KPI Row — sps-v238: "Proteção" (risco/lesão) passa a KPI em destaque, os
        outros 5 mantêm o tamanho normal (antes os 6 tinham o mesmo peso visual) -->
   <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:14px">
@@ -15590,6 +15591,102 @@ function _hydraAthleteOverrideHtml(){
   </details>`;
 }
 let _hydraRenderContainer='pg-nutri-hidratacao',_hydraSelAthlete=null,_hydraSelEvent=null,_hydraSelType=null,_hydraFilterType='Todos';
+// sps-v252: 2ª vista da página de Hidratação, "📅 Vista do Dia" — reconstrução de uma
+// funcionalidade aprovada por mockup numa sessão anterior que se perdeu por completo antes
+// de chegar ao GitHub (nunca ficou documentada em código nem em memória durável). A vista
+// "Por Sessão" já existente (escolher 1 atleta + 1 sessão) fica como estava, sem alterações
+// — esta é só uma 2ª forma de olhar para os mesmos dados (hydrationRecords), agregada por
+// DIA em vez de por atleta: o que falta fazer hoje, para todo o plantel, de uma vez.
+let _hydraViewMode='lista',_hydraVDDate=null;
+function _hydraSetViewMode(m){_hydraViewMode=m;_hydraRerender();}
+function _hydraVDSetDate(d){if(d)_hydraVDDate=d;_hydraRerender();}
+function _hydraVDShiftDate(delta){
+  const base=_hydraVDDate||today();
+  const dt=new Date(base+'T00:00:00');dt.setDate(dt.getDate()+delta);
+  _hydraVDDate=_fmtISO(dt);_hydraRerender();
+}
+function _hydraVDToday(){_hydraVDDate=today();_hydraRerender();}
+// Estado de um registo para efeitos da Vista do Dia: 'pendente' (sem pré-pesagem),
+// 'parcial' (só pré) ou 'completo' (pré+pós). 'alert' marca os casos que já mereciam
+// atenção na vista "Por Sessão" (_hydraWeightColor) — vermelho (perda ≥ limiar) OU perda
+// negativa (ganho de peso, sinal de sobre-hidratação, nunca tratado como "dentro do
+// objetivo") — nunca o amarelo intermédio ("Atenção"), que já é visível pela cor do badge
+// mas não precisa de entrar na contagem de alertas do resumo do dia.
+function _hydraDiaStatus(athleteId,eventId){
+  const rec=_hydraRecordFor(athleteId,eventId);
+  if(!rec||rec.preWeight==null)return{state:'pendente',rec:rec||null};
+  if(rec.postWeight==null)return{state:'parcial',rec};
+  const bands=_hydraBands(athleteId);
+  const lossPct=rec.weightLossPct!=null?rec.weightLossPct:_hydraWeightLossPct(rec.preWeight,rec.postWeight);
+  const colorInfo=_hydraWeightColor(lossPct,bands);
+  const alert=colorInfo.cls==='bg-r'||(lossPct!=null&&!isNaN(lossPct)&&lossPct<0);
+  return{state:'completo',rec,lossPct,colorInfo,alert};
+}
+function _hydraDiaSessions(dateStr){return _hydraAllSessions().filter(s=>s.date===dateStr);}
+// Dados completos de um dia — reutilizado pelo ecrã e pelo PDF, para nunca divergirem.
+function _hydraDiaData(dateStr){
+  const athletes=[...(APP.athletes||[])].sort((a,b)=>(a.num||999)-(b.num||999)||_displayName(a).localeCompare(_displayName(b)));
+  const sessions=_hydraDiaSessions(dateStr);
+  let completo=0,parcial=0,pendente=0,alertas=0;
+  const bySession=sessions.map(s=>{
+    const rows=athletes.map(at=>{
+      const st=_hydraDiaStatus(at.id,s.id);
+      if(st.state==='completo'){completo++;if(st.alert)alertas++;}
+      else if(st.state==='parcial')parcial++;
+      else pendente++;
+      return{at,...st};
+    });
+    return{s,rows};
+  });
+  return{sessions,bySession,counts:{completo,parcial,pendente,alertas}};
+}
+function _hydraVDOpenRow(athleteId,eventId,sessionType){
+  _hydraViewMode='lista';
+  _hydraPickFromRow(athleteId,eventId,sessionType);
+}
+function _hydraVistaDiaHtml(){
+  if(!_hydraVDDate)_hydraVDDate=today();
+  const d=_hydraDiaData(_hydraVDDate);
+  const total=d.counts.completo+d.counts.parcial+d.counts.pendente;
+  const chips=[
+    ['#4ade80',d.counts.completo,'Completos'],
+    ['#38bdf8',d.counts.parcial,'Pré só'],
+    ['#fbbf24',d.counts.pendente,'Por registar'],
+    ['#f87171',d.counts.alertas,'Alertas']
+  ];
+  const badgeFor=r=>r.state==='completo'
+    ?(r.alert?`<span class="bdg bg-r">Alerta</span>`:`<span class="bdg bg-g">Completo</span>`)
+    :r.state==='parcial'?`<span class="bdg bg-b">Falta pós</span>`
+    :`<span class="bdg bg-y">Por registar</span>`;
+  return `
+  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+    <button class="btn btn-xs btn-gh" onclick="_hydraVDShiftDate(-1)">◀</button>
+    <span style="background:var(--bg3);border:1px solid var(--brd);border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:700">${escHtml(fmtDate(_hydraVDDate))}</span>
+    <button class="btn btn-xs btn-gh" onclick="_hydraVDShiftDate(1)">▶</button>
+    <button class="btn btn-xs btn-gh" onclick="_hydraVDToday()">Hoje</button>
+    <input type="date" class="fc" style="width:auto;margin-left:4px" value="${_hydraVDDate}" onchange="_hydraVDSetDate(this.value)">
+    <button class="btn btn-gh btn-sm" style="margin-left:auto" onclick="printHydraVistaDiaPDF('${_hydraVDDate}')">🖨️ PDF — Vista do Dia</button>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:14px">
+    ${chips.map(c=>`<div style="background:var(--bg3);border:1px solid var(--brd);border-radius:10px;padding:10px 12px;text-align:center">
+      <div style="font-size:20px;font-weight:900;color:${c[0]}">${c[1]}</div>
+      <div style="font-size:9.5px;color:var(--t2);text-transform:uppercase;letter-spacing:.4px">${c[2]}</div>
+    </div>`).join('')}
+  </div>
+  ${!total?`<div class="card" style="padding:18px;text-align:center;color:var(--t2);font-size:12px">Sem Treino nem Jogo agendado neste dia.</div>`:d.bySession.map(bs=>`
+  <div class="card" style="margin-bottom:14px;padding:14px">
+    <div style="font-weight:800;font-size:12.5px;margin-bottom:10px">${bs.s.type==='Jogo'?'⚽':'🏋️'} ${escHtml(bs.s.label)}</div>
+    <div class="tw"><table><thead><tr><th>Atleta</th><th>Pré</th><th>Pós</th><th>Perda</th><th>Estado</th><th></th></tr></thead>
+    <tbody>${bs.rows.map(r=>`<tr>
+      <td><div style="display:flex;align-items:center;gap:7px">${_avHtml(r.at.name,r.at.photo,20)}${escHtml(_displayName(r.at))}</div></td>
+      <td style="text-align:center">${r.rec&&r.rec.preWeight!=null?r.rec.preWeight+' kg':'—'}</td>
+      <td style="text-align:center">${r.rec&&r.rec.postWeight!=null?r.rec.postWeight+' kg':'—'}</td>
+      <td style="text-align:center">${r.lossPct!=null&&!isNaN(r.lossPct)?r.lossPct.toFixed(1)+'%':'—'}</td>
+      <td>${badgeFor(r)}</td>
+      <td><button class="btn btn-xs btn-gh" onclick="_hydraVDOpenRow('${r.at.id}','${bs.s.id}','${bs.s.type}')">Ver / Corrigir</button></td>
+    </tr>`).join('')}</tbody></table></div>
+  </div>`).join('')}`;
+}
 function _hydraRerender(){_hidratacaoCore(_hydraRenderContainer);}
 function _hydraSetFilter(t){_hydraFilterType=t;_hydraRerender();}
 // Clicar "Ver / Corrigir" numa linha do resumo abre o formulário já com a atleta e a sessão
@@ -15642,8 +15739,13 @@ function _hidratacaoCore(containerId){
       <div style="font-size:17px;font-weight:900;margin-bottom:2px">💧 Hidratação</div>
       <div style="font-size:11px;color:var(--t2);margin-bottom:14px;line-height:1.4">Pesagem pré/pós em treino e em jogo — valores de referência, nunca conselho médico. O protocolo individual definido para cada atleta prevalece sempre sobre os valores gerais. Pré-treino é preenchido automaticamente a partir do Registo de Peso diário da atleta (sem pesagem duplicada).</div>
     </div>
-    <button class="btn btn-gh btn-sm" onclick="printHydraPlantelPDF()">🖨️ PDF Plantel</button>
+    ${_hydraViewMode==='lista'?`<button class="btn btn-gh btn-sm" onclick="printHydraPlantelPDF()">🖨️ PDF Plantel</button>`:''}
   </div>
+  <div style="display:flex;gap:6px;margin-bottom:14px">
+    <button class="btn btn-xs ${_hydraViewMode==='lista'?'btn-g':'btn-gh'}" onclick="_hydraSetViewMode('lista')">📋 Por Sessão</button>
+    <button class="btn btn-xs ${_hydraViewMode==='dia'?'btn-g':'btn-gh'}" onclick="_hydraSetViewMode('dia')">📅 Vista do Dia</button>
+  </div>
+  ${_hydraViewMode==='dia'?_hydraVistaDiaHtml():`
   ${_hydraDefaultsEditorHtml()}
   <div class="card" style="margin-bottom:14px;padding:14px">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
@@ -15684,8 +15786,8 @@ function _hidratacaoCore(containerId){
     <div style="margin-top:10px"><button class="btn" onclick="saveHydraRecordFromForm()">Guardar registo</button>${rec?` <button class="btn btn-gh" onclick="printHydraIndividualPDF('${_hydraSelAthlete}','${_hydraSelEvent}')">🖨️ PDF</button>`:''}</div>
     `}
   </div>
-  ${_hydraAthleteOverrideHtml()}`;
-  if(_hydraSelAthlete&&_hydraSelEvent)setTimeout(_hydraCalcLive,0);
+  ${_hydraAthleteOverrideHtml()}`}`;
+  if(_hydraViewMode==='lista'&&_hydraSelAthlete&&_hydraSelEvent)setTimeout(_hydraCalcLive,0);
 }
 function renderNutriHidratacao(){_hydraRenderContainer='pg-nutri-hidratacao';_hidratacaoCore('pg-nutri-hidratacao');}
 function renderFisioHidratacao(){_hydraRenderContainer='pg-fisio-hidratacao';_hidratacaoCore('pg-fisio-hidratacao');}
@@ -15788,6 +15890,66 @@ function printHydraPlantelPDF(){
   <tbody>${rows||`<tr><td colspan="7" style="text-align:center;color:#999">Sem atletas no plantel</td></tr>`}</tbody></table>
   <div style="font-size:7.5pt;color:#999;margin-top:10px">${withRecord} de ${athletes.length} atletas com registo nesta sessão.</div>`;
   _printWin('Hidratação — Plantel',body,null,null,'A3');
+}
+// sps-v252: impressão A4 da "Vista do Dia" — 1 página por dia (Treino e/ou Jogo), squad
+// inteiro, mesmo motor _printWin dos restantes relatórios desta página. Reaproveita
+// _hydraDiaData (mesma fonte de dados do ecrã, nunca podem divergir).
+function printHydraVistaDiaPDF(dateStr){
+  const d=_hydraDiaData(dateStr||_hydraVDDate||today());
+  if(!d.sessions.length)return toast('Sem Treino nem Jogo agendado neste dia.','err');
+  const body=`
+  <div class="pr-title">Hidratação — Vista do Dia</div>
+  <div style="font-size:9pt;color:#666;margin-bottom:4px">${escHtml(fmtDate(dateStr||_hydraVDDate||today()))}</div>
+  <div style="font-size:8pt;color:#999;margin-bottom:14px">${d.counts.completo} completos · ${d.counts.parcial} só com pré · ${d.counts.pendente} por registar · ${d.counts.alertas} alerta(s)</div>
+  ${d.bySession.map(bs=>`
+  <h3>${bs.s.type==='Jogo'?'⚽':'🏋️'} ${escHtml(bs.s.label)}</h3>
+  <table><thead><tr><th style="width:6%">Nº</th><th style="width:26%">Atleta</th><th style="width:13%">Pré</th><th style="width:13%">Pós</th><th style="width:13%">Perda</th><th style="width:29%">Estado</th></tr></thead>
+  <tbody>${bs.rows.map(r=>{
+    const estado=r.state==='completo'
+      ?`<span class="badge ${r.colorInfo.cls}">${r.alert?'Alerta':'Completo'}</span>${r.colorInfo.label?` <span style="font-size:7pt;color:#777">${escHtml(r.colorInfo.label)}</span>`:''}`
+      :`<span style="color:#999">${r.state==='parcial'?'Falta pós':'Por registar'}</span>`;
+    return `<tr><td>${r.at.num||''}</td><td>${escHtml(_displayName(r.at))}</td>
+      <td style="text-align:center">${r.rec&&r.rec.preWeight!=null?r.rec.preWeight+' kg':'—'}</td>
+      <td style="text-align:center">${r.rec&&r.rec.postWeight!=null?r.rec.postWeight+' kg':'—'}</td>
+      <td style="text-align:center">${r.lossPct!=null&&!isNaN(r.lossPct)?r.lossPct.toFixed(1)+'%':'—'}</td>
+      <td>${estado}</td></tr>`;
+  }).join('')}</tbody></table>`).join('')}`;
+  _printWin('Hidratação — Vista do Dia',body);
+}
+// sps-v252: atalho de acesso rápido na Plataforma (Dashboard principal, equipa técnica),
+// espelhando o banner já existente na Home da Atleta (sps-v251) — mesmo critério de só
+// aparecer em dias com Treino ou Jogo agendado, agora agregado ao nível do plantel inteiro
+// em vez de uma única atleta. Cor do banner: vermelho havendo pelo menos 1 alerta, verde
+// com o dia completo e sem alertas, âmbar quando ninguém registou nada ainda, azul nos
+// restantes casos (registos a decorrer). Clicar define a Vista do Dia de hoje e abre-a
+// diretamente (define o estado antes de navegar — nunca dois renders/flash).
+function _hydraDashBannerHtml(){
+  // Só aparece para quem tem acesso à página de Hidratação (hoje: Treinador/Adjunto, via
+  // _ALL_PAGE_IDS) — Preparador Físico, Treinador de GR e Diretor também veem este
+  // Dashboard mas não têm essa página, e navTo('nutri-hidratacao') recusaria o acesso.
+  const def=ROLE&&ROLE_DEFS[ROLE];
+  const target=def&&def.pages.includes('nutri-hidratacao')?'nutri-hidratacao':(def&&def.pages.includes('fisio-hidratacao')?'fisio-hidratacao':null);
+  if(!target)return '';
+  const td=today();
+  const d=_hydraDiaData(td);
+  const total=d.counts.completo+d.counts.parcial+d.counts.pendente;
+  if(!total)return '';
+  let bg,border,color;
+  if(d.counts.alertas>0){bg='rgba(220,38,38,.14)';border='rgba(220,38,38,.4)';color='#f87171';}
+  else if(d.counts.completo===total){bg='rgba(34,197,94,.12)';border='rgba(34,197,94,.35)';color='#4ade80';}
+  else if(d.counts.pendente===total){bg='rgba(245,158,11,.14)';border='rgba(245,158,11,.4)';color='#fbbf24';}
+  else{bg='rgba(56,189,248,.14)';border='rgba(56,189,248,.4)';color='#38bdf8';}
+  const sub=d.counts.alertas>0
+    ?`${d.counts.completo} de ${total} registadas — ${d.counts.alertas} alerta${d.counts.alertas>1?'s':''} de perda de peso`
+    :`${d.counts.completo} de ${total} registadas${d.counts.pendente?` — ${d.counts.pendente} por fazer`:''}`;
+  return `<div onclick="_hydraViewMode='dia';_hydraVDDate='${td}';navTo('${target}')" style="background:${bg};border:1.5px solid ${border};border-radius:14px;padding:13px 15px;margin-bottom:14px;cursor:pointer;display:flex;align-items:center;gap:12px">
+    <i class="ti ti-droplet" style="font-size:24px;color:${color};flex-shrink:0" aria-hidden="true"></i>
+    <div style="flex:1">
+      <div style="font-weight:800;font-size:12.5px">Hidratação — ${total} atleta${total!==1?'s':''} hoje</div>
+      <div style="font-size:10.5px;color:var(--t2);margin-top:2px">${escHtml(sub)}</div>
+    </div>
+    <span style="color:var(--t2);font-size:16px">›</span>
+  </div>`;
 }
 
 // ─── SUPLEMENTAÇÃO (sps-v193, Bloco 1) ──────────────────────────

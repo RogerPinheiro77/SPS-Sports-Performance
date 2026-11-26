@@ -6862,3 +6862,89 @@ Código de Conduta e a ausência de seta no estado Completo.
 
 **Ainda por fazer:** nada pendente para este pedido.
 
+## sps-v252 (26/11/2026): Hidratação — Vista do Dia + impressão A4 + atalho no Dashboard (reconstrução de trabalho perdido)
+
+Pedido do Roger: "AVANÇA COM ISSO", referente a reconstruir uma funcionalidade de
+Hidratação ("Vista do Dia") que tinha sido aprovada por mockup numa sessão anterior mas
+nunca chegou a ser escrita no `index.html` real nem commitada — essa sessão anterior
+perdeu-se por completo (ambiente reciclado) antes de o trabalho ser gravado em memória
+durável. Perguntei ao Roger o que exatamente essa vista devia mostrar, já sem registo do
+mockup original; respondeu "Não sei / decide tu", pedindo explicitamente para reconstruir
+a partir do que já existe em produção e mostrar um mockup antes de avançar para código.
+
+**Investigação antes de reconstruir:** confirmado por grep/leitura direta do `index.html`
+que a perda era bem menor do que inicialmente temido — sps-v188 a sps-v251 estavam todos
+intactos (modelo de dados, configuração partilhada Nutri/Fisio, registo pré/pós peso,
+cálculos de taxa de sudorese/perda de peso/reposição, PDFs individual e de plantel,
+banner na Home da Atleta). O que faltava mesmo era só: (1) uma vista agregada por dia —
+hoje só existe "por sessão" (escolher atleta+evento um de cada vez); (2) a impressão A4
+dessa vista agregada; (3) um atalho no Dashboard principal (staff) — hoje o único atalho
+existente é o da Home da Atleta, sps-v251.
+
+**Mockup (3 painéis: banner do Dashboard / Vista do Dia / impressão A4)** enviado via
+`SendUserFile` antes de qualquer código, explicando a reconstrução; aprovado pelo Roger
+com "AVANÇA".
+
+**O que foi construído — tudo reaproveitando o motor já existente de sps-v188
+(`_hydraWeightColor`/`_hydraBands`/`_hydraRecordFor`), sem tabela nova:**
+- `_hydraDiaStatus(athleteId,eventId)`: classifica uma atleta num dia/sessão em
+  `pendente` (sem pré) / `parcial` (só pré) / `completo` (pré+pós), com `alert` quando a
+  perda de peso cai na banda vermelha configurada — reutiliza sempre
+  `_hydraWeightColor`/`_hydraBands`, nunca duplica o limiar de alerta. Ganho de peso
+  (pós > pré) conta sempre como `completo`+`alert`, nunca "dentro do objetivo", mesmo
+  princípio já estabelecido no registo por sessão.
+- `_hydraDiaSessions(dateStr)`/`_hydraDiaData(dateStr)`: agregam por dia todos os
+  Treinos/Jogos agendados nesse dia, com o plantel completo (ordenado por número) e as
+  contagens de completos/parciais/pendentes/alertas.
+- `_hydraVistaDiaHtml()`: novo separador "📅 Vista do Dia" dentro da página de Hidratação
+  (`_hidratacaoCore`, que ganhou um switcher "📋 Por Sessão" / "📅 Vista do Dia", `lista`
+  continua a ser o modo por omissão) — navegação de data (◀/▶/Hoje/calendário), 4 chips de
+  resumo (Completos/Pré só/Por registar/Alertas), uma tabela por sessão do dia com badge de
+  estado por atleta e botão "Ver / Corrigir" que muda para o modo "Por Sessão" já existente
+  com a atleta/evento pré-selecionados (sem duplicar o formulário de registo). Dia sem
+  Treino nem Jogo agendado mostra um estado vazio explícito, nunca uma tabela em branco.
+- `printHydraVistaDiaPDF(dateStr)`: impressão A4 (vertical) da Vista do Dia — uma tabela por
+  sessão do dia, mesmas cores/badges do ecrã, resumo de contagens no cabeçalho — reutiliza o
+  motor partilhado `_printWin()`.
+- `_hydraDashBannerHtml()`: novo banner no Dashboard principal (staff), inserido logo a
+  seguir ao `</style>` da página, antes do KPI Row — só aparece para cargos com acesso real
+  à página de Hidratação (`ROLE_DEFS[ROLE].pages.includes('nutri-hidratacao'/'fisio-hidratacao')`,
+  nunca por ter acesso ao Dashboard em si — exclui de propósito `prep_fisico`/
+  `treinador_gr`/`diretor`, que veem o Dashboard mas não têm a página de Hidratação, evitando
+  um "Sem permissão" ao tocar) e só em dias com pelo menos 1 sessão agendada. Cor
+  verde/azul/âmbar/vermelho conforme o estado do dia (tudo completo / parcialmente
+  registado / tudo por registar / há alertas). Ao tocar, define o modo "Vista do Dia" + a
+  data de hoje **antes** de chamar `navTo('nutri-hidratacao'|'fisio-hidratacao')` (nunca
+  depois, com `setTimeout`) — evita um 2º render/flicker, já que `navTo` renderiza de forma
+  síncrona.
+
+SW bump para `sps-v252`. Testado: `node --check` ao bloco `<script>` extraído; harness Node
+(`vm`) com as funções de lógica reais extraídas do ficheiro (`_hydraDiaStatus`/
+`_hydraDiaSessions`/`_hydraDiaData`) — 15 verificações (pendente/parcial/completo,
+alerta por perda ≥3%, contagens agregadas corretas, dia sem sessão nunca inventa linhas,
+ganho de peso sempre alerta); suite Playwright separada, renderizando as funções reais
+(`_hidratacaoCore`/`_hydraVistaDiaHtml`/`_hydraDashBannerHtml`) no browser real com a
+folha de estilo e o `<script>` globais do próprio `index.html` — 19 verificações (os 2
+separadores, os 4 chips, plantel completo incluindo quem não tem registo, os 4 estados de
+badge, navegação de data com estado vazio, botão "Hoje", "Ver/Corrigir" a mudar de modo
+corretamente, banner com as contagens certas e clique a chamar `navTo` com o estado já
+definido); teste dedicado do PDF (`printHydraVistaDiaPDF`), capturando o popup real via
+`context.waitForEvent('page')`, confirmando o resumo de contagens e a tabela com os badges
+certos no HTML impresso.
+
+**Nota técnica para futuras sessões de teste neste ficheiro:** `APP`/`ROLE`/`today` são
+declarados com `let`/`const` de topo do `<script>` principal — bindings léxicos, distintos
+de `window.APP`/`window.ROLE`/`window.today`. Um harness Playwright que precise de
+preencher dados de teste tem de mutar o objeto já existente (`Object.assign(APP,{...})`) ou
+atribuir diretamente ao identificador nu (`ROLE='treinador'`) dentro de um `<script>` que
+partilhe o mesmo escopo global — nunca `window.APP=...`/`window.ROLE=...`, que não afeta o
+que as funções do ficheiro realmente veem. `today` é `const`, não pode ser reatribuída de
+forma nenhuma — ler o valor real com `const TD=today()` e construir os dados de teste à
+volta dessa data real. Já as `function` declaradas no topo (`navTo`, `toast`, etc.) tornam-se
+propriedades de `window` com a mesma vinculação do identificador nu, por isso
+`window.navTo=id=>{...}` funciona normalmente como stub.
+
+**Ainda por fazer:** nada pendente para esta funcionalidade em si. Combinado follow-up:
+pedir ao Roger para confirmar visualmente a Vista do Dia e o banner do Dashboard, depois de
+`sps-v252` chegar aos dispositivos (Service Worker).
+
