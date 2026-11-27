@@ -6969,3 +6969,91 @@ propriedades de `window` com a mesma vinculação do identificador nu, por isso
 pedir ao Roger para confirmar visualmente a Vista do Dia e o banner do Dashboard, depois de
 `sps-v252` chegar aos dispositivos (Service Worker).
 
+## sps-v253 (27/11/2026): numeração automática de "UTN" no Planeamento + correção dos buracos existentes
+
+Pedido do Roger: "as UTs, no planeamento não estão sequenciais, por exemplo salta da 46 para
+a 48 ... tenho uma na segunda como UT1 e na quinta como UT2 mas entretanto na quarta crio uma
+e a partir todas se ajustam de forma sequencial?" — até aqui o título de um evento tipo Treino
+(`#ef-title`, Planeamento → Novo/Editar Evento) era texto livre escrito à mão (ex: "UT46");
+inserir ou apagar uma sessão no meio da semana obrigava a corrigir manualmente todos os
+números seguintes, e um "UT" nunca corrigido ficava com um buraco para sempre.
+
+**Investigação por SQL antes de mexer em código, para perceber a extensão real do problema:**
+confirmados DOIS buracos em `schedule_events` da equipa T1 (não só o UT46→UT48 que o Roger
+reportou): UT23→UT25 (falta UT24) e UT46→UT48 (falta UT47) — ambos corrigidos por SQL direto
+(ver abaixo), fechando os buracos e deslizando todos os números seguintes para baixo.
+
+**Dois casos têm de ficar DE FORA da numeração automática, confirmados nos dados reais** —
+daí o código só tratar como "slot UT" um evento Treino cujo título já siga o padrão "UT" (+
+opcionalmente um número) ou esteja vazio, nunca um título genuinamente diferente:
+- O evento real `palestra-pse-20260817` ("Sessão de Boas-vindas — 1º registo de PSE",
+  17/08/2026) — a propósito fora da numeração desde sempre (o UT1 real só começa no treino
+  seguinte, 18/08). Incluí-lo na contagem desalinharia toda a numeração em 1.
+- Um registo órfão (`msq5dofxjt4x`, `team_id` nulo, "Treino — Microciclo 1 — 18/08/2025",
+  claramente lixo de uma limpeza/seed de uma época anterior) — fica fora por não bater com o
+  padrão "UT", nunca por causa do `team_id` nulo (que, sem este filtro extra, cairia dentro da
+  equipa T1 por omissão, `teamId||'T1'`, e corromperia a ordem por ser de 2025).
+
+**Correção de dados (SQL direto, Supabase, antes do código):**
+```sql
+with ordered as (
+  select id, row_number() over (order by date, time, id) as rn
+  from schedule_events
+  where type='Treino' and team_id='T1' and (title is null or title ~* '^UT\d*$')
+)
+update schedule_events se set title = 'UT'||ordered.rn
+from ordered where se.id = ordered.id and se.title is distinct from 'UT'||ordered.rn
+returning se.id, se.date, se.title;
+```
+137 linhas corrigidas (UT24 em diante deslizou -1, UT47 em diante deslizou -2) — confirmado
+por `returning` que bateu exatamente com a pré-visualização feita antes (`select`, sem
+`update`). A tabela `trainings` (Unidades de Treino) nunca teve este tipo de buraco — a sua
+numeração já era sempre calculada no render (`_utNumFor`, nunca gravada) — por isso não
+precisou de correção.
+
+**Código (mesmo espírito "derivado, nunca corrigir à mão" de `_utNumFor`/`_microcicloNumFor`/
+`_macroNumFor`, mas sem reescrever para leitura 100% derivada):** dezenas de sítios já leem
+`schedule_events.title` diretamente (grelha de presenças, app da atleta, Microciclos, PDFs) —
+passar tudo para derivado-no-render seria um risco bem maior do que o pedido justifica. Em vez
+disso, o "UTN" continua gravado em `title`, mas deixa de ser escrito à mão: é sempre
+recalculado e regravado em todos os Treinos elegíveis da equipa a seguir a qualquer
+criação/edição/remoção no Planeamento.
+- `_UT_AUTO_RE`/`_planTreinoEvsOrderedFor(teamId)`/`_recomputeTreinoUTs(teamId)` (novas, perto
+  de `MC_TRAINING_EV_TYPES`): a 2ª filtra + ordena (data, hora, id — mesmo desempate de
+  `_utsOrderedFor`), a 3ª recalcula "UTN" e regrava só os que mudaram (`cloudUpsert` por
+  linha), devolvendo os alterados.
+- `saveEvent()`: o campo `#ef-title` deixa de ser obrigatório para o tipo Treino (fica
+  desativado no formulário — ver abaixo); grava um placeholder `'UT'` e chama
+  `_recomputeTreinoUTs` logo a seguir (da equipa nova e, se mudou de equipa, também da
+  equipa anterior) — o próprio evento gravado já sai sincronizado dali, sem precisar de
+  `cloudUpsert` à parte.
+- `deleteEvent(id)`: apagar um Treino chama `_recomputeTreinoUTs` da equipa desse evento, para
+  os seguintes fecharem o buraco sozinhos.
+- `_toggleEfTreinoFields()`/formulário: campo "Título" passa a `disabled` e com placeholder
+  "Atribuído automaticamente (UTN) ao gravar" quando o tipo é Treino (label muda para "Título
+  (automático)"); nota explicativa do campo (`#ef-treino-note`, já existente para
+  local/concentração) ganhou uma frase a explicar a numeração automática.
+
+SW bump para `sps-v253`. Testado: `node --check` ao bloco `<script>` extraído; harness Node
+com as funções reais extraídas do ficheiro (`_UT_AUTO_RE`/`_planTreinoEvsOrderedFor`/
+`_recomputeTreinoUTs`) — 15 verificações: inserir uma sessão de quarta-feira entre duas já
+numeradas desloca corretamente as seguintes (o cenário exato do pedido do Roger), a sessão de
+Boas-vindas nunca é tocada nem conta para a numeração, o registo órfão de 2025 idem, uma 2ª
+equipa (T2) nunca é afetada pela renumeração da 1ª, apagar uma UT do meio fecha o buraco,
+chamar a função sem nada para corrigir não gera nenhum upsert (idempotência), e em modo
+offline (`_sync=false`) o título continua a corrigir-se localmente sem nunca tentar
+`cloudUpsert`. Verificação visual ao vivo (criar/apagar uma UT a sério na app e ver os números
+seguintes ajustarem-se) não foi feita nesta sessão.
+
+**Ainda por fazer — achado novo, fora do âmbito deste pedido, a reportar ao Roger:** ao
+investigar os buracos, confirmou-se por SQL um desalinhamento `trainings` ↔
+`schedule_events` em 8 registos — mesma classe de bug do Incidente #2 (17/09/2026), mas novos
+casos, não os já corrigidos nessa altura: `trainings.date` à frente de `schedule_events.date`
+em 1 dia em 7 UTs (`mc1t_ut25/26/31/34/48/49/51/52`, região 08/10 a 09/12/2026), e a UT
+`mc1t_ut46` ("UT47", 26/11/2026) tem `event_id` (`mc1_060`) que **já não existe** em
+`schedule_events` — ou seja, essa Unidade de Treino (com o seu plano/exercícios) ficou sem
+nenhuma célula correspondente no Planeamento/calendário. Não foi tocado — precisa que o Roger
+confirme qual data está certa em cada caso (e se `mc1_060` deve ser recriado em
+`schedule_events` ou se essa UT deve passar a apontar para outro evento já existente) antes de
+qualquer correção, mesmo princípio já seguido nos Incidentes #1-#4 deste ficheiro.
+

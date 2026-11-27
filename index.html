@@ -3894,6 +3894,17 @@ function _toggleEfTreinoFields(){
   const wrap=document.getElementById('ef-extra-wrap'),note=document.getElementById('ef-treino-note');
   if(wrap)wrap.style.display=isTr?'none':'';
   if(note)note.style.display=isTr?'':'none';
+  // sps-v253: título de Treino passou a ser calculado automaticamente
+  // ("UTN", ver _recomputeTreinoUTs) — o campo deixa de ser editável para
+  // este tipo, nunca mais se escreve o número à mão nem se arrisca um
+  // "salto" por engano.
+  const titleLabel=document.getElementById('ef-title-label'),titleInput=document.getElementById('ef-title');
+  if(titleInput){
+    titleInput.disabled=isTr;
+    titleInput.placeholder=isTr?'Atribuído automaticamente (UTN) ao gravar':'Ex: Treino Tático';
+    if(isTr)titleInput.value='';
+  }
+  if(titleLabel)titleLabel.textContent=isTr?'Título (automático)':'Título *';
   // Convocatória avulsa só faz sentido em sessões de treino (Jogos gerem a
   // convocatória deles próprios na página do Jogo — ver _jogoPreHtml).
   const guestWrap=document.getElementById('ef-guest-wrap');
@@ -3946,11 +3957,11 @@ function renderPlaneamento(){
     <button class="btn btn-sm btn-gh" onclick="_showEvForm=false;_editEvId=null;renderPlaneamento()">✕</button></div>
     <div class="fr"><div class="form-g"><label class="fl">Tipo *</label><select class="fc" id="ef-type" onchange="_toggleEfTreinoFields()"><option value="">—</option>${EV_TYPES.map(t=>`<option>${t}</option>`).join('')}</select></div>
     <div class="form-g"><label class="fl">Equipa</label><select class="fc" id="ef-team">${teamSel}</select></div></div>
-    <div class="form-g"><label class="fl">Título *</label><input class="fc" id="ef-title" placeholder="Ex: Treino Tático"></div>
+    <div class="form-g"><label class="fl" id="ef-title-label">Título *</label><input class="fc" id="ef-title" placeholder="Ex: Treino Tático"></div>
     <div class="fr3"><div class="form-g"><label class="fl">Data *</label><input class="fc" id="ef-date" type="date" value="${_selDate||td}"></div>
     <div class="form-g"><label class="fl">Hora</label><input class="fc" id="ef-time" type="time"></div>
     <div class="form-g"><label class="fl">Duração (min)</label><input class="fc" id="ef-dur" type="number" placeholder="90"></div></div>
-    <div id="ef-treino-note" style="display:none;font-size:11.5px;color:var(--t2);background:var(--bg3);border-radius:8px;padding:8px 10px;margin-bottom:8px">Local, concentração e notas deste treino editam-se na página <strong>Unidades de Treino</strong> (fonte única, para não desincronizar com o que a atleta vê).</div>
+    <div id="ef-treino-note" style="display:none;font-size:11.5px;color:var(--t2);background:var(--bg3);border-radius:8px;padding:8px 10px;margin-bottom:8px">O número "UTN" é atribuído automaticamente pela ordem cronológica dos treinos — insere ou apaga sessões à vontade, os números seguintes ajustam-se sozinhos ao gravar. Local, concentração e notas deste treino editam-se na página <strong>Unidades de Treino</strong> (fonte única, para não desincronizar com o que a atleta vê).</div>
     <div id="ef-extra-wrap">
     <div class="form-g"><label class="fl">Local</label><input class="fc" id="ef-loc" placeholder="Campo principal..."></div>
     <div class="fr"><div class="form-g"><label class="fl">Hora concentração</label><input class="fc" id="ef-hconc" type="time"></div>
@@ -4047,9 +4058,15 @@ function clickDay(dt){_selDate=dt;_showEvForm=true;_editEvId=null;_efGuestIds=[]
 function editEvent(id){_editEvId=id;_showEvForm=true;const ev=APP.schedule.find(e=>e.id===id);_selDate=ev?.date;_efGuestIds=[...(ev?.guestIds||[])];_efGymSheet=ev?.gymSheet?JSON.parse(JSON.stringify(ev.gymSheet)):null;renderPlaneamento();}
 async function saveEvent(){
   const type=document.getElementById('ef-type').value;
-  const title=document.getElementById('ef-title').value.trim();
+  // sps-v253: título de um evento Treino deixou de ser texto livre — ver
+  // _recomputeTreinoUTs acima. O campo #ef-title fica desativado para este
+  // tipo (_toggleEfTreinoFields), por isso nunca é obrigatório aqui; o
+  // placeholder 'UT' abaixo é só provisório, substituído pelo número certo
+  // mais abaixo, antes de qualquer gravação na cloud.
+  const isTr=type==='Treino';
+  const titleRaw=document.getElementById('ef-title').value.trim();
   const date=document.getElementById('ef-date').value;
-  if(!type||!title||!date)return toast('Tipo, título e data obrigatórios','err');
+  if(!type||!date||(!isTr&&!titleRaw))return toast('Tipo, título e data obrigatórios','err');
   // pedido do Roger, 25/09/2026: "editei o local de treino no Ginásio e ao gravar
   // saíram as confirmações das atletas que tinham confirmado" — este `ev` era
   // sempre construído do zero só com os campos do formulário, e ao editar
@@ -4062,9 +4079,17 @@ async function saveEvent(){
   // usado em _mergeConvocatorias() para o mesmo tipo de bug nas convocatórias.
   const _evI=_editEvId?APP.schedule.findIndex(e=>e.id===_editEvId):-1;
   const _evExisting=_evI>=0?APP.schedule[_evI]:null;
+  const prevTeamId=_evExisting?.teamId,prevType=_evExisting?.type;
+  const title=isTr?'UT':titleRaw;
   const ev={..._evExisting,id:_editEvId||uid(),teamId:document.getElementById('ef-team').value,type,title,date,time:document.getElementById('ef-time').value,dur:+document.getElementById('ef-dur').value||null,location:document.getElementById('ef-loc').value,notes:document.getElementById('ef-notes').value,horaConcentracao:document.getElementById('ef-hconc').value,localConcentracao:document.getElementById('ef-locconc').value.trim(),guestIds:[..._efGuestIds],gymSheet:type==='Ginásio'?(_efGymSheet||null):null};
   if(_evI>=0)APP.schedule[_evI]=ev;
   else APP.schedule.push(ev);
+  // sps-v253: Treino novo/editado (ou que deixou de o ser) — recalcula "UTN"
+  // de toda a equipa (e da equipa anterior, se mudou de equipa); o próprio
+  // `ev` já sai sincronizado dali, não precisa de cloudUpsert à parte a seguir.
+  let _utsChanged=[];
+  if(isTr||prevType==='Treino')_utsChanged=_utsChanged.concat(await _recomputeTreinoUTs(ev.teamId));
+  if(prevTeamId&&prevTeamId!==ev.teamId&&prevType==='Treino')_utsChanged=_utsChanged.concat(await _recomputeTreinoUTs(prevTeamId));
   // Antes só o ramo de evento novo chamava cloudUpsert — editar um evento existente
   // "corrigia" a vista local mas nunca chegava à Supabase; no refresh seguinte,
   // pullCloud() lia a tabela schedule_events (ainda com os dados antigos) e
@@ -4073,12 +4098,16 @@ async function saveEvent(){
   // await (em vez de disparar em paralelo com o saveData() a seguir): cloudUpsert
   // já chama pushAppMeta() internamente — deixar as duas gravações correrem ao
   // mesmo tempo sem esperar uma pela outra é uma corrida desnecessária.
-  if(_sync)await cloudUpsert('schedule_events',{...ev,club_id:_cid});
+  if(_sync&&!_utsChanged.some(e=>e.id===ev.id))await cloudUpsert('schedule_events',{...ev,club_id:_cid});
   saveData();_showEvForm=false;_editEvId=null;toast('Evento guardado ✓');renderPlaneamento();
 }
 async function deleteEvent(id){
   if(!confirm('Apagar evento?'))return;
+  const _delEv=APP.schedule.find(e=>e.id===id);
   APP.schedule=APP.schedule.filter(e=>e.id!==id);
+  // sps-v253: apagar um Treino deixa um buraco na numeração "UTN" — recalcula
+  // logo a seguir, para os seguintes fecharem o buraco sozinhos.
+  if(_delEv&&_delEv.type==='Treino')await _recomputeTreinoUTs(_delEv.teamId);
   saveData();
   // Apagava só localmente — a linha continuava na Supabase, por isso o evento
   // "apagado" voltava a aparecer no próximo pullCloud (refresh/reabrir a app).
@@ -4205,6 +4234,57 @@ const MC_TYPE_COLORS={
 // Tipos de evento do Planeamento (EV_TYPES) que contam como "dia de treino real"
 // para efeitos de sugestão automática de tipologia.
 const MC_TRAINING_EV_TYPES=['Treino','Ativação','Recuperação','Ginásio'];
+
+// Numeração automática de "UTN" no Planeamento (sps-v253, pedido do Roger
+// 27/11/2026): "salta da 46 para a 48... não consegues criar algo que as vá
+// tornando sequenciais automaticamente?". Até aqui o título de um evento tipo
+// Treino era texto livre escrito à mão (#ef-title, ex: "UT46") — apagar ou
+// inserir uma sessão no meio da semana obrigava a corrigir à mão todos os
+// números seguintes, e um "UT" nunca corrigido ficava com um buraco para
+// sempre (confirmado por SQL a 27/11/2026: UT23→UT25 e UT46→UT48, as duas
+// sem UT em falta ter sido reposta manualmente).
+//
+// Mesmo espírito "derivado, nunca haver de corrigir à mão" já usado em
+// _utNumFor (Unidades de Treino) / _microcicloNumFor / _macroNumFor — mas
+// diferente na forma: aqueles nunca gravam o número, calculam-no sempre no
+// render. Aqui o "UTN" continua gravado em schedule_events.title (dezenas de
+// sítios já leem esse campo diretamente — grelha de presenças, app da
+// atleta, Microciclos, PDFs — reescrever todos para leitura derivada seria um
+// risco muito maior do que o pedido justifica). Em vez disso, o número é
+// SEMPRE recalculado e regravado em todos os eventos Treino da equipa,
+// automaticamente, a seguir a qualquer criação/edição/remoção no Planeamento
+// (ver saveEvent/deleteEvent) — o utilizador deixa de escrever o número à mão
+// e nunca mais precisa de corrigir um "salto" manualmente.
+//
+// Só entram na sequência os eventos cujo título já segue o padrão "UT" (+
+// opcionalmente um nº) ou está vazio — nunca um evento tipo Treino com um
+// título genuinamente diferente escrito de propósito (ex: o evento real
+// "Sessão de Boas-vindas — 1º registo de PSE" de 17/08/2026, a propósito
+// fora da numeração desde sempre — confirmado por SQL que o UT1 real começa
+// só no treino seguinte). Isto também protege automaticamente contra lixo de
+// dados antigo sem teamId (confirmado um registo órfão "Treino — Microciclo 1
+// — 18/08/2025", team_id nulo, claramente de uma limpeza/seed antiga) — o
+// título dele não bate com o padrão, por isso nunca entra na conta nem é
+// tocado.
+const _UT_AUTO_RE=/^ut\s*\d*$/i;
+function _planTreinoEvsOrderedFor(teamId){
+  return (APP.schedule||[]).filter(e=>(e.teamId||'T1')===(teamId||'T1')&&e.type==='Treino'&&(!e.title||_UT_AUTO_RE.test(e.title.trim())))
+    .sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.time||'').localeCompare(b.time||'')||String(a.id).localeCompare(String(b.id)));
+}
+// Recalcula "UTN" para todos os Treinos elegíveis de uma equipa e regrava só
+// os que mudaram (cloudUpsert por linha, mesmo padrão já usado no resto do
+// Planeamento) — devolve os eventos alterados, para quem chamar saber que já
+// não precisa de os sincronizar outra vez à parte.
+async function _recomputeTreinoUTs(teamId){
+  const list=_planTreinoEvsOrderedFor(teamId);
+  const changed=[];
+  list.forEach((e,i)=>{
+    const wanted='UT'+(i+1);
+    if(e.title!==wanted){e.title=wanted;changed.push(e);}
+  });
+  if(_sync)for(const e of changed)await cloudUpsert('schedule_events',{...e,club_id:_cid});
+  return changed;
+}
 function _defDayEntry(id){
   const D={
     jogo:{label:'Jogo',color:MC_TYPE_COLORS.jogo,rpeMin:8,rpeMax:9,intensity:'Muito alta',blocks:[
