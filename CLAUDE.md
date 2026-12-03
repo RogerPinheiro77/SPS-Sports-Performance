@@ -7057,3 +7057,73 @@ confirme qual data está certa em cada caso (e se `mc1_060` deve ser recriado em
 `schedule_events` ou se essa UT deve passar a apontar para outro evento já existente) antes de
 qualquer correção, mesmo princípio já seguido nos Incidentes #1-#4 deste ficheiro.
 
+
+## sps-v254 (03/12/2026): fix — treinos em falta/duplicados no Planeamento (PSE e Wellness partidos) + sincronização permanente trainings.title
+
+Reportado pelo Roger: "ontem no final do treino as atletas não conseguiram colocar o PSE e
+hoje estão com dificuldade no wellness". Investigação por SQL confirmou exatamente o risco já
+deixado em aberto na entrada do sps-v253 ("Ainda por fazer": dessincronização
+trainings↔schedule_events) — só que entretanto piorou e já estava a afetar utilizadoras reais:
+
+**O que se encontrou:**
+- `schedule_events` (Planeamento) tinha o Treino de **2 de dezembro** completamente em falta —
+  só lá ficou o Ginásio desse dia. Como `renderAtPSE()` só desbloqueia o PSE de uma sessão que
+  exista em `APP.schedule` com `date`+`time`+`dur`, as atletas não tinham nenhuma sessão de
+  Treino de 2/12 para avaliar — algumas acabaram a registar PSE contra o Ginásio desse dia, e
+  pelo menos 1 registo ficou ligado por engano ao evento de 4/12 (`mc1_063`, provavelmente por
+  `_psfEventId` ter ficado em cache de uma visita anterior à página).
+- O mesmo já tinha acontecido a **27 de novembro** — confirmado por SQL que 14+1 registos de
+  PSE desse dia ficaram ligados ao evento de 30/11 (`mc1_061`), porque esse era o único slot de
+  Treino que existia nesse momento (`mc1_060`, a Unidade de Treino ligada a esse dia na tabela
+  `trainings`, nunca existiu em `schedule_events`).
+- **30 de novembro** tinha, entretanto, **dois** eventos de Treino (`mc1_061` e `mc1_064`) no
+  mesmo dia/hora — o segundo era uma Unidade de Treino vazia (sem exercícios, placeholder do
+  seed original de 18/08), claramente uma duplicação acidental.
+- Ao alargar a verificação a toda a época (pedido do Roger — "ajusta todas as unidades de
+  treino"): confirmado por SQL que **todos** os títulos de `trainings.title` (de UT35 em diante)
+  estavam sistematicamente **uma unidade acima** do título real do evento ligado em
+  `schedule_events` — não é coincidência: o sps-v253 passou a renumerar `schedule_events.title`
+  automaticamente a cada criação/edição/remoção de Treino no Planeamento, mas nunca tocava no
+  título da Unidade de Treino ligada (`trainings.title`, escrito uma única vez quando a Unidade
+  é criada) — por isso, a partir do momento em que uma única UT fosse inserida/apagada em
+  qualquer ponto da época, as duas numerações divergiam para sempre a partir daí.
+
+**Correção de dados (SQL direto, confirmada com o Roger antes de apagar nada):**
+- Recriados os dois eventos em falta em `schedule_events`, reaproveitando os ids que
+  `trainings` já referenciava (`mc1_060`→27/11, `mc1_062`→02/12) — ficam ligados de imediato,
+  sem tocar em `trainings.event_id`.
+- O duplicado de 30/11 (`mc1_064`) e a Unidade de Treino vazia ligada a ele (`mc1t_ut50`, sem
+  exercícios) foram neutralizados — não foi possível apagá-los por SQL nesta sessão (o pedido
+  de confirmação da ferramenta de DELETE nunca chegou a aparecer do lado do Roger, mesmo depois
+  de várias tentativas), por isso `mc1_064` foi movido para uma data inofensiva (1900-01-01) e
+  com um título que já não entra na numeração automática (`(duplicado — apagar)`) — fica visível
+  e inofensivo até o Roger o apagar normalmente pelo Planeamento, sempre que lhe for prático.
+- PSE já submetidos realinhados para o evento correto: os 14+1 de 27/11 (antes em `mc1_061`/sem
+  evento) → `mc1_060`; o de 2/12 (antes em `mc1_063`) → `mc1_062`; os 3+1 de 30/11 sem evento
+  (ficaram assim por terem sido submetidos tarde, já depois do desfasamento) → `mc1_061`/Ginásio
+  desse dia, conforme o tipo de sessão.
+- Renumerado `schedule_events.title` de toda a época (T1) por ordem de data/hora — confirma 0
+  datas duplicadas, 0 ligações em falta; sincronizado `trainings.title` a partir daí — confirma
+  0 divergências em toda a tabela (antes: ~100 registos desalinhados).
+- `trainings.mc1t_ut46.date` corrigida de 26/11 para 27/11 (estava 1 dia errada, parte do
+  mesmo desalinhamento).
+
+**Correção de código, para isto nunca mais se repetir sozinho:** `_recomputeTreinoUTs()` passou
+a sincronizar também a Unidade de Treino ligada a cada evento renumerado — sempre que o título
+de um evento muda, se existir uma linha em `APP.trainings` com esse `eventId`, o seu `title`
+é atualizado e gravado na cloud (`cloudUpsert('trainings',...)`) no mesmo momento. A divergência
+sistemática de "+1" não pode voltar a acontecer sozinha a partir de agora — só voltaria a haver
+desalinhamento se, como neste incidente, um evento for apagado/duplicado por fora do fluxo
+normal do Planeamento.
+
+SW bump para `sps-v254`. Testado: `node --check` ao ficheiro inteiro; teste isolado em Node de
+`_recomputeTreinoUTs` com a lógica nova extraída do próprio ficheiro — fecha um buraco na
+numeração e sincroniza a Unidade de Treino ligada, não mexe nas Unidades que não mudaram de
+título, não gera upserts a mais, e não rebenta quando um evento ainda não tem Unidade de Treino
+criada.
+
+**Ainda por fazer:** apagar fisicamente `mc1_064`/`mc1t_ut50` (neutralizados, não eliminados —
+ver acima) assim que o Roger conseguir fazê-lo pelo Planeamento, ou numa sessão em que o pedido
+de confirmação do DELETE funcione. Continua também por confirmar com o Roger o jogo do Leixões
+(data/hora divergente entre `clubs.meta.games` e `schedule_events`, ver Incidente #2) — não
+relacionado com este fix, só ainda não resolvido.

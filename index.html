@@ -4278,11 +4278,28 @@ function _planTreinoEvsOrderedFor(teamId){
 async function _recomputeTreinoUTs(teamId){
   const list=_planTreinoEvsOrderedFor(teamId);
   const changed=[];
+  // Unidades de Treino (APP.trainings) guardam o seu próprio título, escrito uma
+  // única vez quando a Unidade é criada (_opens/_createNewUT) e nunca mais tocado —
+  // por isso, sem isto, cada renumeração aqui (criar/editar/apagar um Treino no
+  // Planeamento) deixa o título da Unidade de Treino ligada (trainings.title)
+  // dessincronizado do título real do evento, exatamente o bug reportado pelo Roger
+  // a 03/12/2026 (PSE/Wellness partidos por eventos em falta/duplicados a seguir a
+  // edições manuais, com os títulos das Unidades de Treino a arrastar um "+1" fixo
+  // em relação ao Planeamento). Sincroniza também a Unidade de Treino ligada a cada
+  // evento renumerado, para esta dessincronização nunca mais se repetir sozinha.
+  const trChanged=[];
   list.forEach((e,i)=>{
     const wanted='UT'+(i+1);
-    if(e.title!==wanted){e.title=wanted;changed.push(e);}
+    if(e.title!==wanted){
+      e.title=wanted;changed.push(e);
+      const tr=(APP.trainings||[]).find(t=>t.eventId===e.id);
+      if(tr&&tr.title!==wanted){tr.title=wanted;trChanged.push(tr);}
+    }
   });
-  if(_sync)for(const e of changed)await cloudUpsert('schedule_events',{...e,club_id:_cid});
+  if(_sync){
+    for(const e of changed)await cloudUpsert('schedule_events',{...e,club_id:_cid});
+    for(const tr of trChanged)await cloudUpsert('trainings',tr);
+  }
   return changed;
 }
 function _defDayEntry(id){
