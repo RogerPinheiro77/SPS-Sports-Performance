@@ -22817,13 +22817,47 @@ function renderAtPSE(){
   <div class="tw"><table><thead><tr><th>Data</th><th>PSE</th><th>Duração</th><th>UA</th><th>Tipo</th></tr></thead>
   <tbody>${APP.pse.filter(p=>p.athleteId===AID).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,10).map(p=>`<tr><td>${fmtDate(p.date)}</td><td><strong>${p.pse}</strong>/10</td><td>${p.duration} min</td><td><strong>${p.ua}</strong></td><td>${_pseTypeBadge(p.sessionType)}</td></tr>`).join('')||'<tr><td colspan="5" style="text-align:center;color:var(--t2);padding:16px">Sem registos</td></tr>'}</tbody></table></div>`;
 }
+// sps-v255 (04/12/2026): três proteções acrescentadas aqui depois do check-up pedido pelo
+// Roger ao PSE/Hidratação, confirmadas por SQL em produção no mesmo dia:
+// 1) Resolução robusta do event_id — confirmados 11 registos reais de 2/12 (um por atleta,
+//    dados genuínos, não duplicados) gravados com eventId em branco apesar de o evento de
+//    Treino já existir em APP.schedule na altura do registo. _psfEventId só é escrito em
+//    renderAtPSE() quando a sessão está desbloqueada (_pUnlocked) — qualquer cenário em que o
+//    submit aconteça sem essa variável corretamente definida (app a retomar de suspensão,
+//    página nunca re-renderizada entretanto, etc.) deixava o registo órfão, impossível de
+//    voltar a ligar à sessão certa sem SQL manual.
+// 2) Validação de que _psfEventId ainda corresponde mesmo à sessão de HOJE — apanhado também
+//    por SQL no mesmo check-up: um registo de hoje (4/12) ligado ao evento duplicado `mc1_064`
+//    (de 30/11, já neutralizado desde o sps-v254) — sinal de um _psfEventId desatualizado,
+//    preso em memória de uma visita anterior, a ser usado sem validação. _psfEventId é uma
+//    variável simples do módulo, nunca recalculada entre renders — por isso, antes de o usar,
+//    confirma-se sempre que aponta para um evento que existe mesmo hoje; caso contrário
+//    descarta-se e resolve-se de novo (mesmo caminho do ponto 1).
+// 3) Proteção contra duplicados — confirmados por SQL, no mesmo dia, dezenas de registos
+//    idênticos (mesma atleta+sessão+PSE+duração) criados em segundos uns dos outros (ex: 14x
+//    e 8x para a mesma sessão de Ginásio). submitPSE() nunca verificava se já existia um
+//    registo para esta atleta+evento+dia antes de criar um novo — cada clique no botão
+//    "Registar PSE" criava sempre uma linha nova. Agora bloqueia e avisa em vez de duplicar.
 function submitPSE(){
   if(!_psfVal&&_psfVal!==0)return toast('Seleciona o PSE','err');
   const dur=+document.getElementById('pse-dur').value;
   if(!dur)return toast('Duração obrigatória','err');
-  const ua=Math.round(_psfVal*dur);
   const td=today();
-  const entry={id:uid(),athleteId:AID,date:td,pse:_psfVal,duration:dur,ua,sessionType:document.getElementById('pse-type').value,eventId:_psfEventId,submittedAt:new Date().toISOString()};
+  let eventId=_psfEventId;
+  const _evAindaValido=eventId&&(APP.schedule||[]).some(e=>e.id===eventId&&e.date===td);
+  if(!_evAindaValido){
+    const at=APP.athletes.find(a=>a.id===AID);
+    const pTrainTypes=['Treino','Treino Força','Treino Técnico','Jogo','Jogo Oficial','Jogo Treino','Jogo Amigável','Ginásio'];
+    const match=(APP.schedule||[]).find(e=>e.date===td&&pTrainTypes.includes(e.type)&&(!e.teamId||!at||e.teamId===at.teamId||(e.guestIds||[]).includes(AID)));
+    eventId=match?match.id:null;
+  }
+  if(eventId&&APP.pse.some(p=>p.athleteId===AID&&p.eventId===eventId&&p.date===td)){
+    toast('Já tens PSE registado para esta sessão','err');
+    _psfVal=0;_psfDur='';_psfEventId=null;renderAtPSE();
+    return;
+  }
+  const ua=Math.round(_psfVal*dur);
+  const entry={id:uid(),athleteId:AID,date:td,pse:_psfVal,duration:dur,ua,sessionType:document.getElementById('pse-type').value,eventId,submittedAt:new Date().toISOString()};
   APP.pse.push(entry);
   if(_sync)cloudUpsert('pse_records',{...entry,athlete_id:entry.athleteId,session_type:entry.sessionType,club_id:_cid});
   _autoMarkAttendance(AID,td,'treino');

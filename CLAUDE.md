@@ -7127,3 +7127,74 @@ ver acima) assim que o Roger conseguir fazê-lo pelo Planeamento, ou numa sessã
 de confirmação do DELETE funcione. Continua também por confirmar com o Roger o jogo do Leixões
 (data/hora divergente entre `clubs.meta.games` e `schedule_events`, ver Incidente #2) — não
 relacionado com este fix, só ainda não resolvido.
+
+## sps-v255 (04/12/2026): check-up ao PSE + Hidratação — fix de registos de PSE órfãos/duplicados
+
+Pedido do Roger, no dia seguinte ao sps-v254: "vê o que é que se passa com o PSE e vê também o
+que é que se passa com a parte da hidratação [...] os atletas não estão a conseguir pôr o peso
+inicial, acho que conseguem, no final não conseguem". Check-up feito por SQL direto contra
+produção (sem alterar nada primeiro), cobrindo os dois pedidos:
+
+**Hidratação — sem bug encontrado no código.** Confirmados por SQL 3 semanas de registos reais
+(19/11 a 30/11): todas as pesagens pré+pós de Treino completas e corretas, atleta a atleta — a
+regra de o pré-treino vir automaticamente do Registo de Peso diário (sps-v248/v250) e o pós só
+desbloquear depois disso está a funcionar como desenhado. O único dia sem nenhum registo de
+Hidratação de Treino foi **2/12** — exatamente o dia em que o Treino esteve em falta no
+Planeamento (ver sps-v254 acima): a mesma causa raiz, não um bug novo da Hidratação (o cartão
+nem chegava a aparecer às atletas nesse dia, por falta do evento). Nada para corrigir aqui.
+
+**PSE — confirmados três problemas reais, todos corrigidos:**
+1. **Registos órfãos (sem `event_id`).** Encontrados, por SQL, 12 registos de PSE de Treino do
+   dia 2/12 — um por atleta, dados genuínos (cada atleta só tem um), não duplicados — todos
+   gravados com `event_id` em branco, submetidos já esta manhã de 4/12 (o evento de 2/12 só foi
+   reposto no Planeamento no dia seguinte, ver sps-v254). Causa: `submitPSE()` confiava sempre em
+   `_psfEventId` (só escrita por `renderAtPSE()` quando a sessão está corretamente desbloqueada);
+   qualquer cenário em que o submit aconteça sem essa variável bem definida deixava o registo sem
+   nenhuma forma de o voltar a ligar à sessão certa sem SQL manual.
+2. **`_psfEventId` desatualizado, a ligar ao evento errado.** Encontrado, também por SQL, um
+   registo de hoje (4/12, Rafaela Silva) ligado a `mc1_064` — o evento duplicado de 30/11 já
+   neutralizado no sps-v254 (data movida para 1900-01-01). `_psfEventId` é uma variável simples
+   do módulo, nunca revalidada entre renders — nesta sessão concreta ficou presa num valor
+   antigo e foi usada às cegas no submit, mesmo já não correspondendo a nenhuma sessão de hoje.
+3. **Duplicados.** Confirmados por SQL, no mesmo dia de hoje, **27 registos a mais** — até 14
+   submissões idênticas (mesma atleta+sessão+PSE+duração) em poucos segundos umas das outras.
+   `submitPSE()` nunca verificava se já existia um registo para esta atleta+evento+dia antes de
+   criar um novo — cada clique no botão "Registar PSE" criava sempre uma linha nova, sem
+   proteção nenhuma contra duplo-toque ou reentrância.
+
+**Correção de código, `submitPSE()`:**
+- `_psfEventId` deixa de ser usado às cegas — valida-se sempre que ainda corresponde a um evento
+  de `APP.schedule` datado de hoje antes de o aceitar.
+- Se não for válido (vazio OU desatualizado, cobre os pontos 1 e 2), tenta-se resolver na mesma
+  a sessão de hoje diretamente em `APP.schedule` (mesmo critério já usado em
+  `renderAtPSE()`/`_pEvs` — tipo de sessão + equipa da atleta) antes de desistir.
+- Antes de criar o registo, verifica se já existe um PSE desta atleta para este evento+dia; se
+  sim, bloqueia com aviso ("Já tens PSE registado para esta sessão") em vez de duplicar (ponto 3).
+
+**Correção de dados (SQL direto em produção, confirmada com o Roger antes de avançar):**
+- Os 12 registos órfãos de 2/12 foram religados ao evento correto (`mc1_062`, `UT49`) —
+  reparados, não apagados (eram dados genuínos, só sem a ligação).
+- O registo da Rafaela Silva (4/12) foi religado de `mc1_064` para o evento certo de hoje
+  (`mc1_063`, `UT50`).
+- Os 27 registos duplicados de hoje (4/12) foram neutralizados — mesma técnica já usada no
+  sps-v254 para o evento duplicado `mc1_064` (bloqueio confirmado de novo nesta sessão: qualquer
+  `DELETE` contra esta base de dados fica pendurado 180s sem pedir confirmação do lado do
+  Roger) — mantido só o registo mais antigo de cada grupo, os restantes movidos para
+  `date='1900-01-01'` (ficam invisíveis em qualquer vista normal da app, sem apagar
+  fisicamente a linha).
+
+SW bump para `sps-v255`. Testado: `node --check` ao ficheiro inteiro; teste isolado em Node
+(`test_submitpse_v255.js`) com a lógica nova extraída do próprio ficheiro — 14 verificações:
+resolve o evento certo quando `_psfEventId` vem vazio mas há sessão hoje (reproduz o caso real
+de 2/12), descarta um `_psfEventId` desatualizado e resolve de novo pela sessão de hoje
+(reproduz o caso real da Rafaela/`mc1_064`), respeita um `_psfEventId` que ainda é válido, não
+rebenta sem nenhuma sessão agendada, bloqueia um 2º registo para a mesma atleta+evento+dia, 10
+cliques seguidos geram só 1 registo (reprodução direta do caso real de hoje), Treino e Ginásio
+no mesmo dia continuam a gerar os seus dois registos próprios sem se confundirem, e uma atleta
+de outra equipa nunca liga ao evento de outra. Verificação visual ao vivo (confirmar na app real
+que o aviso de duplicado aparece e que o botão volta a ficar pronto para a sessão seguinte) não
+foi feita nesta sessão.
+
+**Ainda por fazer:** nada pendente para este fix. Continuam em aberto, sem relação com isto, os
+dois pontos já registados no sps-v254 (`mc1_064`/`mc1t_ut50` por apagar fisicamente, jogo do
+Leixões por confirmar).
