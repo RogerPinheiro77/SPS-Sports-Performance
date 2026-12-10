@@ -22857,7 +22857,33 @@ function submitPSE(){
     return;
   }
   const ua=Math.round(_psfVal*dur);
-  const entry={id:uid(),athleteId:AID,date:td,pse:_psfVal,duration:dur,ua,sessionType:document.getElementById('pse-type').value,eventId,submittedAt:new Date().toISOString()};
+  // sps-v256: id determinístico ('p_'+AID+'_'+eventId), mesmo padrão já usado em
+  // submitWellness() desde o sps-v231 — nunca uid() aleatório quando o evento é
+  // conhecido. Isto não muda o comportamento normal (a guarda acima já bloqueia
+  // resubmissão quando deteta um registo existente em APP.pse) — é uma rede de
+  // segurança para quando a guarda falha por A APP TER "ESQUECIDO" o registo que
+  // ela própria acabou de criar: confirmado por SQL (check-up de 10/12/2026) que
+  // pse_records tinha dezenas de duplicados reais (até 13 por atleta+sessão) no
+  // dia 06/12, agrupados em rajadas de segundos a ~1 minuto por atleta, em horas
+  // diferentes entre atletas — padrão consistente com o handler de
+  // 'visibilitychange' (linha ~25226): o telemóvel da atleta é bloqueado/a app
+  // vai para segundo plano logo a seguir a submeter, voltam >60s depois, e o
+  // pullCloud() automático que esse handler dispara substitui por inteiro
+  // APP.pse (sem nenhuma guarda de "registo local ainda não confirmado na
+  // cloud", ao contrário de games/_gdLiveGamesAtRisk) — se o cloudUpsert()
+  // anterior (sempre fire-and-forget, nunca aguardado) ainda não tiver chegado
+  // ao servidor nesse instante (rede móvel lenta/reconexão), o pull devolve uma
+  // cópia da cloud sem o registo que a atleta acabou de criar, a guarda deixa de
+  // o ver, e o formulário reaparece — a atleta volta a submeter, criando um
+  // registo novo em vez de atualizar o mesmo. Com id determinístico, mesmo que
+  // isto aconteça, o cloudUpsert (onConflict:'id') sobrescreve sempre a MESMA
+  // linha em vez de inserir uma linha nova — o duplicado deixa de poder
+  // acontecer ao nível dos dados, mesmo que o sintoma de UI (formulário a
+  // reaparecer) ainda precise, no futuro, de uma guarda equivalente à do
+  // Gameday para ser eliminado por completo (ver nota "ainda por fazer" no
+  // CLAUDE.md). Sem eventId resolvido (caso raro, já documentado no sps-v255),
+  // mantém-se uid() aleatório — não há chave estável possível nesse caso.
+  const entry={id:eventId?('p_'+AID+'_'+eventId):uid(),athleteId:AID,date:td,pse:_psfVal,duration:dur,ua,sessionType:document.getElementById('pse-type').value,eventId,submittedAt:new Date().toISOString()};
   APP.pse.push(entry);
   if(_sync)cloudUpsert('pse_records',{...entry,athlete_id:entry.athleteId,session_type:entry.sessionType,club_id:_cid});
   _autoMarkAttendance(AID,td,'treino');

@@ -7198,3 +7198,214 @@ foi feita nesta sessão.
 **Ainda por fazer:** nada pendente para este fix. Continuam em aberto, sem relação com isto, os
 dois pontos já registados no sps-v254 (`mc1_064`/`mc1t_ut50` por apagar fisicamente, jogo do
 Leixões por confirmar).
+
+## Atualização de dados (09/12/2026): jogo da Jornada 7 (AD Várzea FC 0-12 Moreirense) + classificação final da Série B
+
+Pedido do Roger, com o link oficial do jogo em resultados.fpf.pt
+(`Match/GetMatchInformation?matchId=2636105`): atualizar os dados deste jogo (que estava por
+preencher na app — `status:'agendado'`, sem resultado) e acertar a classificação final da
+Série B. Mesmo padrão já usado nos jogos anteriores da série (j4/j5/j6) que não foram
+seguidos ao vivo pelo SPS-Gameday — dados preenchidos a partir da ficha oficial da FPF, sem
+`live_session` (não houve registo ao vivo deste jogo).
+
+**Jogo (`g_cnf_1_f_j7`):** `g1`/`g2` passaram de `null`/`null` para `12`/`0`; `status` para
+`realizado`; `fpf_url` preenchido. `player_stats` construído a partir da ficha da FPF (golos,
+titulares/suplentes e minutos de substituição todos confirmados pelos ícones da timeline
+oficial — ver abaixo): Ana Faria (hat-trick, 12'/48'/64'), Helena Brás (56'/67'), Lara
+Reguengo (2'/58'), Sofia Leite (34'), Bárbara Martins (43'), e já depois de entrarem como
+suplentes aos 62' — Madalena Lopes (77'), Ana Monteiro (90') e Inês Lopes (90'). Sem cartões
+para nenhuma das equipas (confirmado pela ausência de qualquer ícone de cartão na timeline da
+FPF). `lineup`/`subs`/`convocatoria` preenchidos com as 19 atletas convocadas (11 titulares + 8
+suplentes, 3 delas não utilizadas: Ana Machado, Marta Lemos, Rafaela Silva).
+
+Nota técnica sobre a extração: a página da FPF esconde os nomes de entrada/saída das
+substituições (`span.in`/`span.out`) via CSS por defeito — só aparecem no DOM via
+`querySelector`, nunca em `innerText` direto — por isso foi preciso ler os elementos
+`.substitution-tag .in`/`.out` explicitamente em vez de confiar no texto visível da página.
+Identidade "Maria Freitas" (nome usado pela FPF) assumida como sendo a mesma atleta que a app
+já tem como "Carol Freitas" (guarda-redes nº1 habitual em todos os outros jogos) — não há
+confirmação explícita do Roger sobre esta equivalência de nome, atenção se aparecer dúvida.
+
+**Classificação (`clubs.meta.config.classificacoes["Campeonato Nacional Feminino"]`):** estava
+desatualizada desde 09/11/2026 (só refletia a jornada 5). Substituída pela tabela final da 1ª
+Fase — Série B, após a jornada 7 (confirmada em zerozero.pt, consistente com o resultado deste
+jogo): Moreirense 1º (19 pts, 7J 6V 1E 0D, 40-2), Águias Negras Tabuadelo 2º (16 pts),
+Destreza Aventura 3º (13 pts), Rio Ave B 4º (13 pts), FC Ferreirense 5º (12 pts), UDS Roriz 6º
+(6 pts), AD Várzea FC 7º (3 pts), FC Tadim 8º (0 pts). Marcada com `"final":true` no bloco.
+
+**Risco conhecido, não endereçado nesta correção:** `classificacoes` continua dentro do blob
+`clubs.meta` (nunca saiu de lá, ao contrário de `games`/`trainings` — ver Incidentes #1-4) —
+por isso está sujeita ao mesmo tipo de reversão silenciosa por um dispositivo desatualizado a
+gravar `meta` inteiro. Não foi pedido para corrigir isso agora, só a classificação em si.
+
+Correção feita diretamente por SQL em produção (sem alteração de código/`index.html`, sem SW
+bump — não há lógica nova, só dados). Nenhuma verificação visual ao vivo feita nesta sessão.
+
+## Atualização de dados (09/12/2026): sorteio da 2ª Fase (Apuramento de Campeão) — Série Norte
+
+**O que foi feito:** Roger forneceu (colado diretamente no chat, a partir do documento oficial da FPF) o resultado do sorteio da 2ª Fase do Campeonato Nacional Feminino IV Divisão — "Série Norte", disputada por 8 clubes a duas voltas (14 jornadas): AD Marco 09, FC Paços de Ferreira, GD Porto d'Ave, FC Penafiel, AD Esposende, GCD Águias Negras Tabuadelo, Moreirense FC e Associação Desportiva e Cultural de Lobão. O 1º classificado da série avança à 3ª Fase (Final de Apuramento de Campeão/Subida).
+
+Nota: a primeira versão da matriz colada pelo utilizador trazia datas erradas (25/01/2026 a 10/05/2026 — idênticas, campo a campo, à matriz da época passada 2025/26, um aparente erro de template no documento de origem). O utilizador confirmou depois a matriz correta, com a 1ª jornada já a 20/12/2026 e a 14ª a 02/05/2027, consistente com o facto de a 1ª Fase desta época só ter terminado a 06/12/2026.
+
+**Jogos atualizados em `public.games`:** as linhas placeholder `g_cnf_2_f_j1` a `g_cnf_2_f_j14` já existiam na tabela (status `agendado`, datas corretas, `opp = "Adversário a sortear"`). Foram atualizadas via SQL direto (sem alteração de código/`index.html`, sem SW bump) com o adversário real e `ha` (casa/fora) decodificados a partir da matriz de pares (ex.: linha "4-7" na 1ª jornada = equipa 4 em casa vs equipa 7 fora; Moreirense é a equipa nº7 do sorteio). Para os jogos em casa, `loc` foi preenchido com o recinto habitual ("Campo Nº 2 Moreirense FC", por precedente da 1ª Fase); para os jogos fora, `loc` e `time` ficaram por preencher (desconhecidos até indicação oficial). `comp` passou a "Campeonato Nacional Feminino — 2ª Fase (Subida) — Série Norte — Jornada N". As linhas da Final (`g_cnf_2_f_f1`/`f2`, 09 e 16/05/2027) e do Play-off (`g_cnf_2_f_po1`/`po2`) mantiveram-se por sortear (adversário da 3ª Fase ainda desconhecido).
+
+Calendário completo do Moreirense na Série Norte:
+- J1 20/12/2026 FORA FC Penafiel
+- J2 09/01/2027 CASA GCD Águias Negras Tabuadelo
+- J3 17/01/2027 FORA AD Marco 09
+- J4 30/01/2027 CASA GD Porto d'Ave
+- J5 07/02/2027 FORA AD Esposende
+- J6 14/02/2027 FORA ADC Lobão
+- J7 21/02/2027 CASA FC Paços de Ferreira
+- J8 07/03/2027 CASA FC Penafiel
+- J9 14/03/2027 FORA GCD Águias Negras Tabuadelo
+- J10 21/03/2027 CASA AD Marco 09
+- J11 04/04/2027 FORA GD Porto d'Ave
+- J12 11/04/2027 CASA AD Esposende
+- J13 25/04/2027 CASA ADC Lobão
+- J14 02/05/2027 FORA FC Paços de Ferreira
+
+**`clubs.meta.config.classificacoes`:** adicionada uma nova chave `"Campeonato Nacional Feminino — 2ª Fase"` (mantendo intacta a chave `"Campeonato Nacional Feminino"` já existente, que guarda a classificação final da 1ª Fase/Série B com `"final": true`), com as 8 equipas da Série Norte a zeros (J/V/E/D/GM/GS/PTS = 0, já que a fase só arranca a 20/12/2026), `ownEquipa: "Moreirense FC"`, `faseLabel: "2ª Fase — Apuramento de Campeão — Série Norte"`. Continua por migrar para tabela dedicada (mesmo risco de sobrescrita silenciosa por dispositivo desatualizado a gravar `meta` inteiro, já descrito nos Incidentes #1-4).
+
+**Entregáveis no chat:** PDF de calendário (`Calendario_2aFase_SerieNorte_Moreirense.pdf`) e imagem (PNG/JPEG) estilo "cartão" para WhatsApp com o calendário completo da equipa, frase motivacional e menção subtil à "lenda do cortador de pedra" ligando à Final de 9/16 de maio; mensagem de texto para o grupo das atletas (tom "final a final"). Nenhum destes ficheiros foi gravado no repositório do SPS — foram só entregues ao utilizador.
+
+**Ainda por fazer:** confirmar horário/local dos jogos fora à medida que forem anunciados pelos clubes visitados; preencher os jogos da 3ª Fase (Final/Play-off) assim que o adversário da Série Sul for conhecido.
+
+## sps-v256 (10/12/2026): check-up exaustivo PSE/Wellness/Pesagens — fix de duplicados no PSE + limpeza de dados
+
+Pedido do Roger: "faz um check up completo na plataforma, as atletas estao a ter
+problemas a submeter o pse, o wellness, e as pesagens, faz todo um check
+exaustivo e com testes, tudo que seja relacionado com a comunicação app
+atleta com a plataforma." Investigação direta por SQL contra a Supabase de
+produção (nunca só leitura de código), confirmando ou descartando cada
+hipótese antes de mexer em código.
+
+**Descartado (confirmado por SQL, não é o problema):** RLS de
+`wellness_records`/`pse_records`/`nutrition_records`/`hydration_records`
+(política `anon_all`, totalmente permissiva, igual nas 4); schema de colunas
+(`information_schema.columns` bate certo com `_CLOUD_TABLE_SCHEMA`); o bug
+histórico do sps-v232 (`pullCloud()` sem paginação, limite de 1000 linhas do
+PostgREST) — confirmado que `_fetchAllClubRows()` já pagina genericamente
+TODAS as tabelas do array `pulls` (não só wellness), por isso `pse_records`
+(1409 linhas, já teria ultrapassado o limite) não está a ser cortado.
+
+**Causa raiz confirmada do bug de duplicados no PSE:** o handler de
+`visibilitychange` (linha ~25226, "Refrescar meta ao voltar de background")
+dispara um `pullCloud()` automático sempre que o separador/app volta a ficar
+visível depois de mais de 60s em segundo plano — padrão de uso muitíssimo
+comum numa atleta: submete o PSE, bloqueia o telemóvel ou troca de app, volta
+mais tarde. `pullCloud()` substitui `APP.pse` por inteiro com o que vier da
+cloud (`APP.pse=d.map(...)`), sem NENHUMA guarda contra "este registo que
+acabei de criar neste dispositivo pode ainda não ter chegado ao servidor" —
+exatamente o mesmo padrão de bug já documentado para `games`
+(`_gdLiveGamesAtRisk`, incidente 30/08/2026 — jogo vs Aldeia Nova), mas nunca
+generalizado às tabelas de registo diário da atleta. Como `cloudUpsert()` é
+sempre fire-and-forget (nunca aguardado por quem chama), se a rede móvel da
+atleta for lenta a reconectar depois do telemóvel voltar a estar ativo, o
+`pullCloud()` pode correr e devolver uma cópia da cloud SEM o PSE que ela
+acabou de submeter (ainda a caminho do servidor) — a guarda de duplicados em
+`submitPSE()` (linha 22854, `APP.pse.some(...)`) deixa de o ver, o formulário
+reaparece, e ela volta a submeter. Confirmado por SQL: 86 linhas duplicadas
+reais em `pse_records` antes da limpeza, em rajadas de segundos a ~1 minuto
+por atleta+sessão (até 13 linhas para a mesma atleta+jogo), em horas
+diferentes consoante a atleta — exatamente o padrão esperado deste tipo de
+corrida, nunca um "batch" nem um erro de uma vez só.
+
+**Por que o fix do sps-v255 não travou isto:** esse fix (04/12/2026) corrigiu
+a resolução do `eventId` e a validação de que não aponta para um evento
+desatualizado — mas nunca tocou na causa agora encontrada (corrida entre
+`pullCloud()` automático e `cloudUpsert()` fire-and-forget), por isso o
+padrão de duplicados continuou a acontecer depois (evidência nova de
+06/12/2026, 2 dias depois do v255 estar em produção).
+
+**Fix aplicado (mesmo padrão já usado em `submitWellness()` desde o
+sps-v231):** `submitPSE()` passou a usar um id determinístico
+(`'p_'+AID+'_'+eventId`, só quando o eventId foi resolvido — sem eventId
+mantém-se `uid()` aleatório, caso raro já documentado) em vez de `uid()`
+aleatório sempre. Isto não muda o comportamento normal (a guarda já bloqueia
+resubmissão quando consegue ver o registo) — é uma rede de segurança: mesmo
+que a corrida do `pullCloud()`/`visibilitychange` volte a fazer a guarda
+"esquecer" o registo e o formulário reapareça, o `cloudUpsert` seguinte
+(`onConflict:'id'`) sobrescreve sempre a MESMA linha em vez de inserir uma
+nova — o duplicado deixa de poder existir na base de dados, mesmo que o
+sintoma de UI (formulário a reaparecer depois de voltar de segundo plano)
+ainda possa acontecer ocasionalmente.
+
+**Limitação conhecida, não corrigida agora:** o mesmo risco de corrida existe
+em teoria para `wellness_records`/`nutrition_records`/`hydration_records`,
+mas essas três já são idempotentes por outras razões (wellness com id
+determinístico desde o sps-v231; "Registo de Peso" e Hidratação com
+find-or-create por dia/evento) — por isso a corrida, a acontecer, nunca criou
+duplicados nessas tabelas (confirmado por SQL: zero duplicados em
+`wellness_records`/`hydration_records`). A proteção estrutural completa
+(equivalente a `_gdLiveGamesAtRisk`, mas para registos de atleta em vez de
+jogos ao vivo) continua por fazer — eliminaria também o sintoma de UI
+"formulário reaparece"; fica registado como possível próximo passo, a
+confirmar com o Roger antes de avançar (mesma prática de pedir confirmação
+antes de alterações de arquitetura maiores).
+
+**Limpeza de dados feita diretamente na Supabase de produção:**
+- 86 linhas duplicadas de `pse_records` removidas (mantida sempre a
+  submissão mais recente de cada grupo
+  `athlete_id,event_id,date,session_type`, apagadas as restantes) — 1409→1323
+  linhas.
+- 27 linhas com a anomalia de relógio do dispositivo (`date='1900-01-01'`,
+  ligadas aos eventos reais `mc1_063`/`mtbhota3j6d7` de 04/12/2026, confirmado
+  via `schedule_events`) corrigidas para a data real — já não ficam invisíveis
+  nos relatórios do treinador sob o dia correto. A causa desta anomalia em si
+  (relógio/RTC do telemóvel da atleta) não é um bug da app — sem correção de
+  código possível a partir daqui.
+- Confirmado por SQL, depois da limpeza: 0 grupos duplicados remanescentes em
+  `pse_records`.
+
+**Investigado e sem bug de código encontrado (comportamento, não falha
+técnica):** `hydration_records` está sem nenhum registo novo desde
+30/11/2026, apesar de terem continuado a existir Treinos/Jogos regulares
+(incl. o jogo de 06/12) e de "Registo de Peso" (pesagem diária,
+`nutrition_records` com `source='atleta'`) continuar a ser usado normalmente
+no mesmo período (7 registos em 02/12, 7 em 04/12, etc.). A lógica de
+`atSaveHidraPre`/`atSaveHidraPost`/`_atHidraCardHtml` foi revista linha a
+linha e está correta — o card só aparece em dias de Treino/Jogo (como
+esperado) e a "Pesagem Pós" (o único passo que grava mesmo em
+`hydration_records`) depende de um passo extra e manual (pesar-se outra vez
++ registar líquidos ingeridos) que as atletas parecem simplesmente não estar
+a completar, não de uma falha técnica. Fica para o Roger confirmar
+diretamente com as atletas se estão a tentar e a falhar, ou se só não estão
+a usar este passo.
+
+**Advisors Supabase:** 0 problemas de segurança. Performance: 14 avisos
+informativos de foreign keys sem índice próprio — aplicado índice em
+`club_id` para `nutrition_records`/`hydration_records` (as duas tabelas
+deste check-up), migração `add_club_id_indexes_nutrition_hydration`; as
+restantes (tabelas de staff, sem relação com este pedido) ficaram por
+mexer.
+
+**Nota à parte, não relacionada com o pedido do Roger (não corrigido, só
+documentado):** encontrados por SQL 2 grupos de registos em
+`nutrition_records` (fonte `'nutricionista'`, não é a atleta) com 6-8
+"avaliações" da mesma atleta no mesmo dia, cada uma com peso/IMC/%gordura
+muito diferentes entre si, gravadas minutos umas das outras (05/11 e
+12/11/2026) — padrão consistente com dados de teste/prática da
+nutricionista a aprender o formulário (ver precedente documentado no
+sps-v170, mesma altura da produção do `Manual_SPS_Nutricao.pdf`), não com um
+bug de submissão. Não apagado sem confirmação do Roger — pode não ser teste.
+
+SW bump para `sps-v256`. Testado: `node --check` ao bloco `<script>`
+extraído; harness isolado em Node (vm) com a função REAL `submitPSE()`
+extraída do ficheiro — confirma que 3 submissões em "corrida simulada"
+(cenário: pull apaga `APP.pse` local entre tentativas, reproduzindo
+exatamente o bug encontrado) resultam numa única linha na base de dados
+simulada (upsert idempotente por id) com o fix, e um controlo negativo
+confirma que a mesma simulação, com o código anterior (`uid()` aleatório),
+produz mesmo as 3 linhas duplicadas — prova de que o teste testa o que diz
+testar, não só "dá sempre 1".
+
+**Ainda por fazer:** decidir com o Roger se vale a pena generalizar a
+proteção "não deixar um pull automático apagar um registo local ainda não
+confirmado na cloud" (hoje só existe para `games`) às tabelas de registo
+diário da atleta — eliminaria por completo o sintoma de UI (formulário a
+reaparecer depois de a app voltar de segundo plano), não só o risco de
+duplicado nos dados (já eliminado por este fix). Código ainda só commitado
+localmente nesta sessão — por publicar (`git add`/commit/push ou patch,
+conforme o fluxo descrito no topo deste ficheiro) quando o Roger confirmar
+que quer avançar com o deploy.
