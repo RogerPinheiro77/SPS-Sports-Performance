@@ -24919,9 +24919,54 @@ function _warnSyncFailure(table,err){
   const now=Date.now();
   if(now-_lastSyncErrToast<10000)return;
   _lastSyncErrToast=now;
-  toast('⚠️ Falha ao sincronizar com a cloud — o registo ficou guardado só neste dispositivo. Tenta novamente quando tiveres rede.','err');
+  toast('⚠️ Falha ao sincronizar com a cloud — o registo ficou guardado só neste dispositivo. Vamos tentar reenviar automaticamente assim que a rede voltar.','err');
 }
-async function cloudUpsert(table,row){
+// ─── Fila de sincronização pendente (sps-v257) ──────────────────────────────
+// Pedido do Roger, depois do check-up do sps-v256: até aqui, uma falha de
+// cloudUpsert() (ex: rede fraca no balneário logo a seguir ao treino) só
+// avisava com um toast e ficava por ali — o registo nunca mais era reenviado
+// sozinho, dependia da atleta voltar a mexer na app e isso disparar outro
+// pull/push por acaso. Esta fila guarda localmente (dentro de APP, portanto
+// sobrevive a fechar a app/recarregar — ver saveData()) cada envio que falhou,
+// e reenvia-o automaticamente assim que houver sinal de rede de volta —
+// mesmo espírito do listener 'online' que já existia só para o Gameday (ver
+// 'Enviar assim que a rede volta, durante um jogo ao vivo', mais abaixo),
+// agora generalizado a qualquer tabela (PSE, Wellness, Pesagem, Hidratação,
+// etc. — tudo o que passa por cloudUpsert).
+function _syncQKey(table,id){ return table+'::'+id; }
+function _enqueueSync(table,row){
+  APP._syncQueue=APP._syncQueue||[];
+  const key=_syncQKey(table,row.id);
+  const idx=APP._syncQueue.findIndex(q=>q.key===key);
+  const entry={key,table,row:{...row},queuedAt:new Date().toISOString()};
+  if(idx>=0)APP._syncQueue[idx]=entry; else APP._syncQueue.push(entry);
+  localStorage.setItem(DK,JSON.stringify(APP));
+}
+function _dequeueSync(table,id){
+  if(!APP._syncQueue||!APP._syncQueue.length)return;
+  const key=_syncQKey(table,id);
+  const idx=APP._syncQueue.findIndex(q=>q.key===key);
+  if(idx>=0){
+    APP._syncQueue.splice(idx,1);
+    localStorage.setItem(DK,JSON.stringify(APP));
+  }
+}
+let _flushingSyncQueue=false;
+async function _flushSyncQueue(){
+  if(_flushingSyncQueue||!_supa||!_cid)return;
+  if(!APP._syncQueue||!APP._syncQueue.length)return;
+  _flushingSyncQueue=true;
+  try{
+    // Cópia da lista atual — se novos envios falharem durante o próprio flush
+    // (rede ainda instável), ficam na fila para a próxima tentativa, não
+    // entram neste lote.
+    const pending=[...APP._syncQueue];
+    for(const item of pending){
+      await cloudUpsert(item.table,item.row,true);
+    }
+  } finally { _flushingSyncQueue=false; }
+}
+async function cloudUpsert(table,row,_isRetry){
   if(!_supa||!_cid)return;
   try{
     const schema=_CLOUD_TABLE_SCHEMA[table];
@@ -24943,8 +24988,23 @@ async function cloudUpsert(table,row){
     // pela API (RLS, coluna em falta, constraint) vem em {error} sem lançar exceção, por
     // isso o try/catch sozinho não chegava para apanhar esse caso.
     const {error}=await _supa.from(table).upsert(payload,{onConflict:'id'});
-    if(error){_warnSyncFailure(table,error);return;}
-  }catch(e){_warnSyncFailure(table,e);return;}
+    if(error){
+      _warnSyncFailure(table,error);
+      if(row&&row.id)_enqueueSync(table,row);
+      return;
+    }
+  }catch(e){
+    _warnSyncFailure(table,e);
+    if(row&&row.id)_enqueueSync(table,row);
+    return;
+  }
+  // Sucesso — se este registo tinha ficado pendente de uma falha anterior
+  // (própria ou de outra sessão, já que a fila vive dentro de APP/localStorage),
+  // já não precisa de ser reenviado.
+  if(row&&row.id)_dequeueSync(table,row.id);
+  // Durante um flush automático da fila, não voltar a gravar o blob inteiro
+  // (pushAppMeta) a cada item — só no fim, feito uma vez por quem chamou o flush.
+  if(_isRetry)return;
   // Also push app meta to keep config/games/etc in sync (users NÃO está aqui, tem tabela própria)
   pushAppMeta();
 }
@@ -25198,12 +25258,15 @@ if(_supaUrl&&_supaKey){
       _cid=_DEFAULT_CLUB_ID;_sync=true;
       setSupaCfg({url:_supaUrl,anonKey:_supaKey,clubId:_cid});
       updateCloudDot(true);
-      _initialSyncPromise=pullCloud().catch(e=>console.warn('pullCloud err',e));
+      _initialSyncPromise=pullCloud().catch(e=>console.warn('pullCloud err',e)).then(()=>_flushSyncQueue().catch(()=>{}));
     } else {
       _sync=true;
       // Sincronizar sempre ao abrir — mesmo em dispositivos que já conhecem o clube,
       // para apanhar alterações feitas noutros dispositivos (ex: password mudada no PC)
-      _initialSyncPromise=pullCloud().catch(e=>console.warn('pullCloud err',e));
+      // sps-v257: a seguir, tenta logo reenviar a fila pendente (ver _flushSyncQueue) —
+      // apanha qualquer submissão que tivesse ficado presa de uma sessão anterior
+      // (ex: app fechada ainda sem rede depois de um PSE no balneário).
+      _initialSyncPromise=pullCloud().catch(e=>console.warn('pullCloud err',e)).then(()=>_flushSyncQueue().catch(()=>{}));
     }
     setTimeout(()=>updateCloudDot(_sync),200);
   }catch(e){console.warn('Supabase init error',e);}
@@ -25261,6 +25324,10 @@ const _initTimeout=new Promise(r=>setTimeout(r,4000));
         // a perda de dados mesmo que este pull corra, mas mais vale nem tentar —
         // se há um jogo ao vivo em risco neste aparelho, o mais seguro é ENVIAR
         // (pushAppMeta) em vez de TRAZER (pullCloud) enquanto o jogo não é lançado.
+        // sps-v257: tentar sempre reenviar a fila pendente primeiro (ver _flushSyncQueue) —
+        // ao voltar de segundo plano é exatamente o momento em que a rede pode ter voltado
+        // depois de uma submissão ter falhado (ex: PSE no balneário, sinal fraco).
+        _flushSyncQueue().catch(()=>{});
         if(_gdLiveGamesAtRisk().length){pushAppMeta().catch(()=>{});}
         else pullCloud().catch(()=>{});
       }
@@ -25278,6 +25345,10 @@ const _initTimeout=new Promise(r=>setTimeout(r,4000));
 // _gdIsLiveUnlaunched / feedback_sps_gameday_pullcloud_overwrite.
 window.addEventListener('online',()=>{
   if(_sync&&_supa&&_cid&&_gdLiveGamesAtRisk().length)pushAppMeta().catch(()=>{});
+  // sps-v257: reenviar a fila de sincronização pendente (ver _flushSyncQueue) assim
+  // que o browser confirma que a rede voltou — mesmo sinal, generalizado a qualquer
+  // registo (não só Gameday).
+  if(_sync&&_supa&&_cid)_flushSyncQueue().catch(()=>{});
 });
 
 // ─── FASE 2 + 3: LINK/TOKEN + AUTH SIMPLIFICADA ─────────────────────────────

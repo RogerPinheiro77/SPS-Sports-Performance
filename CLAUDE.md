@@ -7409,3 +7409,82 @@ duplicado nos dados (já eliminado por este fix). Código ainda só commitado
 localmente nesta sessão — por publicar (`git add`/commit/push ou patch,
 conforme o fluxo descrito no topo deste ficheiro) quando o Roger confirmar
 que quer avançar com o deploy.
+
+## sps-v257 (10/12/2026): fila de sincronização pendente — reenvio automático quando a rede volta
+
+Pergunta do Roger, logo depois do check-up do sps-v256: "parece-te que o que
+possa estar a acontecer no final do treino quando as atletas submetem o PSE,
+que se não tiverem rede internet, possa criar esse problema?" — e a seguir,
+já com a ideia da solução: "uma forma de ultrapassar, não poderá passar por
+a atleta submeter mesmo sem net e quando esta ativa passa os dados?".
+Confirmado que o raciocínio dele batia certo com o mecanismo encontrado no
+v256 (não é "sem rede nenhuma" que é perigoso — isso falha de forma limpa —
+é rede fraca/instável logo a seguir ao treino, no balneário, combinada com o
+telemóvel bloquear a seguir). Pedido "AVANÇA" depois de eu propor o desenho.
+
+**O que faltava:** até aqui, `cloudUpsert()` (o único sítio por onde passa
+QUALQUER gravação na cloud, de qualquer tabela) tentava enviar uma única vez;
+se falhasse (rede em baixo, instável, ou qualquer erro da API), só avisava
+com um toast e esquecia — o registo ficava só local, sem nenhum mecanismo a
+tentar reenviá-lo mais tarde, a não ser a atleta voltar a mexer na app e
+isso por acaso disparar outro ciclo de sincronização.
+
+**O que foi construído — fila de sincronização pendente (`APP._syncQueue`),
+generalizada a qualquer tabela que passe por `cloudUpsert` (PSE, Wellness,
+Pesagem, Hidratação, Jogos, Treinos, etc.), sem precisar de tocar em nenhum
+dos (muitos) sítios que já chamam `cloudUpsert` — tudo dentro da própria
+função partilhada:**
+- `_enqueueSync(table,row)` / `_dequeueSync(table,id)`: guardam/removem uma
+  entrada da fila, indexada por `tabela+id` (nunca duplica a mesma entrada
+  mesmo com várias falhas seguidas do mesmo registo); gravada diretamente em
+  `localStorage` (não via `saveData()`, para não disparar `pushAppMeta()`/
+  `cloudUpsert('games',...)` a meio do tratamento de uma falha de rede) —
+  sobrevive a fechar a app/recarregar, porque faz parte de `APP`.
+- `cloudUpsert(table,row,_isRetry)`: ganhou um 3º parâmetro opcional (só usado
+  internamente pelo flush, nunca pelos chamadores existentes — assinatura
+  compatível com todos os sítios já existentes). Em caso de falha (erro da
+  API ou exceção de rede), chama `_enqueueSync` além do aviso já existente;
+  em caso de sucesso, chama `_dequeueSync` (cobre também o caso de um registo
+  que tinha falhado antes e acabou por ser reenviado por outro caminho
+  qualquer) e só dispara `pushAppMeta()` quando NÃO é um reenvio automático
+  (evita gravar o blob inteiro a cada item processado por um flush em lote).
+- `_flushSyncQueue()`: percorre a fila atual e tenta reenviar cada entrada
+  via `cloudUpsert(...,true)`; o que falhar outra vez fica na fila para a
+  próxima tentativa (nunca entra em loop — processa sempre só a cópia da
+  lista capturada no início). Protegido contra execuções simultâneas
+  (`_flushingSyncQueue`).
+- Chamado automaticamente em 3 pontos, cobrindo os cenários reais em que a
+  rede "volta": o evento `online` do browser (generalizado — antes só
+  servia para o Gameday ao vivo); o handler de `visibilitychange` ao voltar
+  de segundo plano (mesmo sítio documentado no incidente do pullCloud/
+  Gameday, 30/08/2026 — é precisamente o momento em que uma atleta volta a
+  mexer no telemóvel depois do treino); e logo a seguir à sincronização
+  inicial ao abrir a app (apanha qualquer envio que tenha ficado preso de
+  uma sessão anterior, ex: app fechada ainda sem rede).
+
+**Nota importante, não escondida do Roger:** isto não elimina por completo o
+sintoma de UI descrito no v256 (o formulário de PSE a reaparecer depois de
+voltar de segundo plano, se o `pullCloud()` ganhar a corrida ao envio) — continua
+possível a atleta ver o formulário outra vez por breves instantes. O que
+esta fila garante é que o ENVIO em si nunca fica definitivamente perdido à
+espera que alguém se lembre de tentar outra vez — combinado com o id
+determinístico do PSE (sps-v256), mesmo que ela volte a submeter nesse
+momento, o resultado final na base de dados é sempre um único registo
+correto, nunca um duplicado nem uma perda de dados.
+
+SW bump para `sps-v257`. Testado: `node --check` ao bloco `<script>`
+extraído; harness isolado em Node (vm) com o código REAL extraído do
+ficheiro (`_CLOUD_TABLE_SCHEMA`, `_warnSyncFailure`, `_enqueueSync`,
+`_dequeueSync`, `_flushSyncQueue`, `cloudUpsert`) e uma "base de dados"
+simulada com uma flag de rede ligada/desligada — confirma: submissão sem
+rede fica em fila e nada chega à "DB"; ao ligar a rede e correr o flush, a
+submissão é reenviada sozinha e sai da fila; uma submissão normal com rede
+OK nunca entra em fila; duas falhas seguidas do mesmo registo não duplicam
+a entrada na fila (continua só 1); e o flush final deixa a fila vazia com
+todos os registos na "DB".
+
+**Ainda por fazer:** nada pendente para este pedido. Fica registado, como já
+estava no v256, que a proteção mais completa (impedir também que um
+`pullCloud()` apague da memória um registo ainda não confirmado — eliminaria
+de vez o sintoma do formulário a reaparecer) continua por fazer, a avaliar
+com o Roger se compensa como próximo passo.
