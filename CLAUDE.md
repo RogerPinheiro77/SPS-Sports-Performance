@@ -7598,3 +7598,41 @@ atletas para voltarem a tentar o registo de Hidratação Pós depois desta
 atualização chegar aos dispositivos (Service Worker `sps-v258`); se alguma
 continuar a ver o erro depois disso, é sinal de um cenário novo, não esta
 mesma corrida.
+
+## Emblemas em falta na 2ª Fase (Série Norte) + Aldeia Nova — correção de dados, 14/12/2026
+
+Roger reportou com screenshot: o emblema do adversário não aparecia no cartão "Próximo Jogo"
+(FC Penafiel, 20/12/2026) — pediu para corrigir esse e "todos os locais" onde detetasse o mesmo
+problema. Confirmado por SQL contra `public.games` (tabela dedicada desde o Incidente #3, imune
+ao bug de reversão do blob `meta`) que era mesmo falta de dados, não um bug de sincronização: a
+2ª Fase (Subida, Série Norte) inteira — sorteada depois da migração do Incidente #4 — nunca
+tinha tido `opp_logo` preenchido para nenhum adversário real, e o mesmo valia para um amistoso
+antigo (Grupo Desportivo Aldeia Nova, 29/08/2026).
+
+**Emblemas encontrados e aplicados (via Wikipedia/pesquisa web, zerozero.pt indisponível nesta
+sessão por verificação anti-bot):**
+- FC Penafiel (`g_cnf_2_f_j1`, `g_cnf_2_f_j8`): `https://upload.wikimedia.org/wikipedia/en/f/ff/F.C._Penafiel_logo.svg`
+- AD Marco 09 (`g_cnf_2_f_j3`, `g_cnf_2_f_j10`): `https://upload.wikimedia.org/wikipedia/en/0/01/A.D._Marco_09_logo.svg`
+- FC Paços de Ferreira (`g_cnf_2_f_j7`, `g_cnf_2_f_j14`): `https://upload.wikimedia.org/wikipedia/en/7/73/F.C._Pa%C3%A7os_de_Ferreira.svg`
+- Grupo Desportivo Aldeia Nova (`mteeyi0qu73o`): `https://static.wixstatic.com/media/048ca5_f9cbe144692545b8a9e654d2c9b5157d~mv2.png`
+  (encontrado embutido numa página da Junta de Freguesia de Perafita sobre o clube)
+- Reaproveitados de jogos já existentes com o mesmo adversário (nunca re-pesquisados):
+  GCD Águias Negras Tabuadelo (`g_cnf_2_f_j2`, `g_cnf_2_f_j9`, mesmo URL de `g_cnf_1_f_j5`);
+  AD Esposende (`g_cnf_2_f_j5`, `g_cnf_2_f_j12`, mesmo URL do amistoso `mswuceav6tz1`).
+
+Todos aplicados diretamente na tabela dedicada `public.games` (nunca no blob `clubs.meta`),
+exatamente o mesmo padrão já seguido no Incidente #4 — imune ao bug de reversão documentado
+nos Incidentes #1/#3/#4.
+
+**Ainda por fazer — 3 jogos ficaram sem emblema, por não ter encontrado uma fonte fiável:**
+Associação Desportiva e Cultural de Lobão (`g_cnf_2_f_j6`, `g_cnf_2_f_j13` — tem página na
+Wikipedia mas sem imagem de emblema, e a Wikipédia em português não aceita imagens "fair use";
+a página de Facebook oficial mostra o emblema mas o URL da imagem não pôde ser extraído em
+segurança, por conter dados de sessão/assinatura na própria query string); Grupo Desportivo
+Porto d'Ave (`g_cnf_2_f_j4`, `g_cnf_2_f_j11` — sem página na Wikipedia, site oficial gdpa.pt
+sem imagem acessível, notícias locais só com fotos de jogos); CS Marítimo da Madeira
+(`g_ta_a_3_eliminat_ria`, Taça de Portugal 3ª Eliminatória, já disputado a 14/11/2026 — clube
+amador de Machico, risco de confusão com o C.S. Marítimo profissional do Funchal, não
+encontrado um emblema próprio fiável). Se o Roger tiver os emblemas destes 3 à mão (ex. foto do
+boné/equipamento, ou um ficheiro que o próprio clube tenha enviado), é só enviar que se aplica
+da mesma forma.
