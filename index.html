@@ -6096,6 +6096,12 @@ function _compGamesFor(name){
 function _classifCompCardHtml(comp){
   const fases=_classifFases(comp.name);
   const faseNomes=Object.keys(fases).sort((a,b)=>(fases[b].updatedAt||'').localeCompare(fases[a].updatedAt||''));
+  // sps-v260: fases que já têm jogos agendados/disputados (derivadas do próprio
+  // calendário, via _compFasesWithDates) mas que ainda não têm nenhuma tabela
+  // importada — mostradas como nota discreta, para não parecer que a app
+  // "esqueceu" a fase nova só porque ainda não há classificação publicada para
+  // ela (pedido do Roger depois de reparar que o cartão só mostrava a 1ª Fase).
+  const missingFases=_compFasesWithDates(comp.name).filter(gf=>!fases[gf.fase]);
   const tipoLabel=COMP_TIPOS[comp.tipo]||COMP_TIPOS.liga;
   const linkBtn=(url,icon,label)=>url
     ?`<a href="${escHtml(url)}" target="_blank" rel="noopener" class="btn btn-xs btn-gh">${icon} ${label}</a>`
@@ -6108,9 +6114,7 @@ function _classifCompCardHtml(comp){
       <button class="btn btn-xs btn-gh" onclick="editCompetitionLinks('${escHtml(comp.name).replace(/'/g,"\\'")}')">✏️ Links</button>
       <button class="btn btn-xs btn-r" onclick="removeCompetition('${escHtml(comp.name).replace(/'/g,"\\'")}')">🗑️</button>
     </div></div>`;
-  const classifHtml=!faseNomes.length
-    ?`<div class="empty" style="padding:16px"><div class="ei">🏆</div><p>Sem dados da classificação ainda</p><div class="esub">Importa da FPF/ZeroZero acima para ver a tabela</div></div>`
-    :faseNomes.map(faseNome=>{
+  const savedFasesHtml=faseNomes.map(faseNome=>{
       const data=fases[faseNome];
       const rowsHtml=data.rows.map(r=>`<tr style="${r.equipa===data.ownEquipa?'font-weight:800;background:rgba(74,222,128,.08)':''}">
         <td>${r.pos??'—'}</td><td>${escHtml(r.equipa)}</td><td style="text-align:center">${r.j??'—'}</td><td style="text-align:center">${r.v??'—'}</td><td style="text-align:center">${r.e??'—'}</td><td style="text-align:center">${r.d??'—'}</td><td style="text-align:center">${r.gm??'—'}</td><td style="text-align:center">${r.gs??'—'}</td><td style="text-align:center;font-weight:700">${r.pts??'—'}</td></tr>`).join('');
@@ -6118,6 +6122,12 @@ function _classifCompCardHtml(comp){
       <div style="font-size:10px;color:var(--t2);margin-bottom:6px">Atualizado em ${fmtDate((data.updatedAt||'').slice(0,10))}</div>
       <div class="tw"><table><thead><tr><th>Pos</th><th>Equipa</th><th>J</th><th>V</th><th>E</th><th>D</th><th>GM</th><th>GS</th><th>Pts</th></tr></thead><tbody>${rowsHtml}</tbody></table></div></div>`;
     }).join('');
+  const missingFasesHtml=missingFases.map(gf=>`<div style="margin-bottom:12px;padding:10px 12px;background:var(--bg3);border-radius:8px;font-size:11px;color:var(--t2)">
+      🏆 <strong>${escHtml(gf.fase)}</strong> — ainda sem classificação importada. Usa o formulário acima assim que a FPF/ZeroZero publicar a tabela.
+    </div>`).join('');
+  const classifHtml=(!faseNomes.length&&!missingFases.length)
+    ?`<div class="empty" style="padding:16px"><div class="ei">🏆</div><p>Sem dados da classificação ainda</p><div class="esub">Importa da FPF/ZeroZero acima para ver a tabela</div></div>`
+    :savedFasesHtml+missingFasesHtml;
   const games=_compGamesFor(comp.name);
   const gamesHtml=games.length?`<div style="margin-top:12px"><div class="fl" style="margin-bottom:6px">Jogos desta competição (${games.length})</div>
     <div class="tw" style="max-height:220px;overflow:auto"><table><thead><tr><th>Data</th><th>Adversário</th><th>Resultado</th><th></th></tr></thead><tbody>

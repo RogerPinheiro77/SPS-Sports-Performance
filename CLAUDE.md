@@ -7711,3 +7711,41 @@ visualmente, depois de `sps-v259` chegar aos dispositivos, que o cartão de Comp
 as duas fases lado a lado assim que a 2ª Fase tiver classificação importada — e lembrar que o
 campo "Fase" no formulário de importação continua sempre editável, para o caso de uma
 competição ter nomes de fase fora do padrão habitual (" — Nª Fase (...)").
+
+## sps-v260 (14/12/2026): nota "ainda sem classificação importada" para fases sem tabela
+
+Depois do sps-v259 chegar ao ar, o Roger reparou que o cartão de Competições continuava a
+mostrar só a tabela da 1ª Fase, sem nada sobre a 2ª. Confirmado por SQL que não era bug —
+`clubs.meta.config.classificacoes` só tinha mesmo a 1ª Fase guardada, porque a classificação da
+2ª Fase (Série Norte) ainda não foi importada nenhuma vez (não há classificação publicada pela
+FPF antes dos jogos começarem, 1º jogo a 20/12) — mas o cartão não dizia nada sobre a 2ª Fase
+"existir" e estar só à espera de dados, o que parecia um esquecimento. Pedido do Roger para
+deixar isso explícito: "FAZ ISSO".
+
+**O que mudou — só em `_classifCompCardHtml(comp)`:**
+- Nova comparação entre as fases derivadas do calendário da competição
+  (`_compFasesWithDates(comp.name)`, já existente desde o sps-v259 — olha só para os jogos) e as
+  fases que já têm tabela guardada (`_classifFases(comp.name)`). Qualquer fase com jogos mas
+  sem tabela (`missingFases`) ganha uma nota discreta no cartão: "🏆 **Nome da Fase** — ainda
+  sem classificação importada. Usa o formulário acima assim que a FPF/ZeroZero publicar a
+  tabela." — sempre a seguir às tabelas já guardadas.
+- O estado vazio genérico ("Sem dados da classificação ainda") só aparece agora quando não há
+  NENHUMA fase, nem guardada nem derivada do calendário (ex.: competição acabada de criar, sem
+  jogos nenhuns ainda) — antes aparecia sempre que não houvesse nenhuma tabela guardada, mesmo
+  com jogos já agendados para uma fase sem classificação.
+- Sem alterações a `_dashClassifCardHtml`/`_classifFases`/`_compFaseAt` — o comportamento de
+  qual fase é sugerida no import e de onde cada tabela fica guardada não muda, isto é só uma
+  nota informativa extra no cartão de Competições.
+
+SW bump para `sps-v260`. Testado: `node --check` ao ficheiro inteiro; novo harness isolado em
+Node (`_classifCompCardHtml` extraída do próprio ficheiro, reaproveitando a mesma fixture
+real do sps-v259) — 5 verificações: cartão mostra a tabela da 1ª Fase já guardada + a nota da
+2ª Fase (que já tem jogos mas nenhuma tabela); competição sem jogos nem classificação nenhuma
+continua a mostrar o estado vazio genérico, sem listar nenhuma fase em falta; depois de
+importar também a 2ª Fase, a nota desaparece e as duas tabelas passam a aparecer lado a lado.
+Suite do sps-v259 (13 verificações) re-corrida sem alterações e continua toda a passar.
+Verificação visual ao vivo não foi feita nesta sessão.
+
+**Ainda por fazer:** nada pendente para este pedido. Pedir ao Roger para confirmar
+visualmente, depois de `sps-v260` chegar aos dispositivos, que a nota aparece no cartão da 2ª
+Fase (Série Norte) enquanto não houver classificação importada para ela.
