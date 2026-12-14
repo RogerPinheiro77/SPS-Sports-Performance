@@ -15611,7 +15611,14 @@ function saveHydraRecord(athleteId,eventId,sessionType,data){
   if(!athleteId||!eventId)return toast('Escolhe a atleta e a sessão','err');
   const sess=getSession();
   let r=_hydraRecordFor(athleteId,eventId);
-  if(!r){r={id:'hy'+Date.now()+Math.floor(Math.random()*1000),athleteId,eventId,sessionType};APP.hydrationRecords.push(r);}
+  // sps-v258: id determinístico (atleta+evento), em vez de aleatório — mesmo fix já aplicado
+  // ao PSE no sps-v256. Mesmo com a proteção geral contra o pullCloud acima
+  // (_applyPendingSyncGuard), um id fixo garante que, mesmo num cenário nunca testado (ex:
+  // duas sessões/dispositivos diferentes a gravar a pré e a pós da mesma atleta+evento), o
+  // upsert por id (onConflict:'id') cai sempre na MESMA linha em vez de criar um duplicado —
+  // Pré e Pós de Jogo são gravados em duas chamadas separadas a esta função, por isso é
+  // precisamente o par de passos onde um id aleatório podia duplicar.
+  if(!r){r={id:'hy_'+athleteId+'_'+eventId,athleteId,eventId,sessionType};APP.hydrationRecords.push(r);}
   r.sessionType=sessionType;
   Object.assign(r,data,{registeredBy:sess?sess.name:(r.registeredBy||''),registeredById:sess?sess.userId:(r.registeredById||null),updatedAt:new Date().toISOString()});
   saveData();
@@ -24369,63 +24376,63 @@ async function pullCloud(){
   if(!_supa||!_cid)return;
   try{
     const pulls=[
-      ['athletes','athletes',(d)=>APP.athletes=d.map(r=>({...r,teamId:r.team_id,passwordHash:r.password_hash||r.passwordHash,nat:r.nationality||r.nat,mustChangePwd:r.must_change_pwd!==undefined?r.must_change_pwd:r.mustChangePwd,cocAckVersion:r.coc_ack_version,cocAckAt:r.coc_ack_at}))],
-      ['wellness_records','wellness',(d)=>APP.wellness=d.map(r=>({...r,athleteId:r.athlete_id,submittedAt:r.submitted_at,cycleImpact:r.cycle_impact}))],
-      ['pse_records','pse',(d)=>APP.pse=d.map(r=>({...r,athleteId:r.athlete_id,sessionType:r.session_type,submittedAt:r.submitted_at,eventId:r.event_id}))],
-      ['injuries','injuries',(d)=>APP.injuries=d.map(r=>({...r,athleteId:r.athlete_id,returnDate:r.return_date,bodyPart:r.body_part,phaseDesc:r.phase_desc,registeredAt:r.registered_at,registeredById:r.registered_by_id,phaseHistory:r.phase_history||[],responsavelId:r.responsavel_id,responsavelName:r.responsavel_name}))],
-      ['treatments','treatments',(d)=>APP.treatments=d.map(r=>({...r,athleteId:r.athlete_id,injuryId:r.injury_id,professional:r.professional_name,professionalId:r.professional_id,registeredAt:r.registered_at}))],
-      ['nutrition_records','nutritionAssessments',(d)=>APP.nutritionAssessments=d.map(r=>({...r,athleteId:r.athlete_id,bmi:r.imc,bodyFat:r.body_fat,registeredAt:r.registered_at,registeredBy:r.registered_by,registeredById:r.registered_by_id,
-        sumSkinfolds:r.sum_skinfolds,armCirc:r.arm_circ,thighCirc:r.thigh_circ,calfCirc:r.calf_circ,waistCirc:r.waist_circ,hipCirc:r.hip_circ,muscleKg:r.muscle_kg,athleteNote:r.athlete_note,clubNote:r.club_note}))],
-      ['nutrition_plans','nutritionPlans',(d)=>APP.nutritionPlans=d.map(r=>({...r,athleteId:r.athlete_id,weekMeals:r.week_meals||null,startDate:r.start_date,createdAt:r.created_at,registeredBy:r.registered_by,registeredById:r.registered_by_id,responsavelId:r.responsavel_id,responsavelName:r.responsavel_name}))],
-      ['nutrition_appointments','nutritionAppointments',(d)=>APP.nutritionAppointments=d.map(r=>({...r,athleteId:r.athlete_id,registeredBy:r.registered_by,registeredById:r.registered_by_id,registeredAt:r.registered_at,responsavelId:r.responsavel_id,responsavelName:r.responsavel_name,rsvpStatus:r.rsvp_status,rsvpReason:r.rsvp_reason,rsvpRespondedAt:r.rsvp_responded_at}))],
+      ['athletes','athletes',(d)=>APP.athletes=_applyPendingSyncGuard('athletes',d.map(r=>({...r,teamId:r.team_id,passwordHash:r.password_hash||r.passwordHash,nat:r.nationality||r.nat,mustChangePwd:r.must_change_pwd!==undefined?r.must_change_pwd:r.mustChangePwd,cocAckVersion:r.coc_ack_version,cocAckAt:r.coc_ack_at})))],
+      ['wellness_records','wellness',(d)=>APP.wellness=_applyPendingSyncGuard('wellness_records',d.map(r=>({...r,athleteId:r.athlete_id,submittedAt:r.submitted_at,cycleImpact:r.cycle_impact})))],
+      ['pse_records','pse',(d)=>APP.pse=_applyPendingSyncGuard('pse_records',d.map(r=>({...r,athleteId:r.athlete_id,sessionType:r.session_type,submittedAt:r.submitted_at,eventId:r.event_id})))],
+      ['injuries','injuries',(d)=>APP.injuries=_applyPendingSyncGuard('injuries',d.map(r=>({...r,athleteId:r.athlete_id,returnDate:r.return_date,bodyPart:r.body_part,phaseDesc:r.phase_desc,registeredAt:r.registered_at,registeredById:r.registered_by_id,phaseHistory:r.phase_history||[],responsavelId:r.responsavel_id,responsavelName:r.responsavel_name})))],
+      ['treatments','treatments',(d)=>APP.treatments=_applyPendingSyncGuard('treatments',d.map(r=>({...r,athleteId:r.athlete_id,injuryId:r.injury_id,professional:r.professional_name,professionalId:r.professional_id,registeredAt:r.registered_at})))],
+      ['nutrition_records','nutritionAssessments',(d)=>APP.nutritionAssessments=_applyPendingSyncGuard('nutrition_records',d.map(r=>({...r,athleteId:r.athlete_id,bmi:r.imc,bodyFat:r.body_fat,registeredAt:r.registered_at,registeredBy:r.registered_by,registeredById:r.registered_by_id,
+        sumSkinfolds:r.sum_skinfolds,armCirc:r.arm_circ,thighCirc:r.thigh_circ,calfCirc:r.calf_circ,waistCirc:r.waist_circ,hipCirc:r.hip_circ,muscleKg:r.muscle_kg,athleteNote:r.athlete_note,clubNote:r.club_note})))],
+      ['nutrition_plans','nutritionPlans',(d)=>APP.nutritionPlans=_applyPendingSyncGuard('nutrition_plans',d.map(r=>({...r,athleteId:r.athlete_id,weekMeals:r.week_meals||null,startDate:r.start_date,createdAt:r.created_at,registeredBy:r.registered_by,registeredById:r.registered_by_id,responsavelId:r.responsavel_id,responsavelName:r.responsavel_name})))],
+      ['nutrition_appointments','nutritionAppointments',(d)=>APP.nutritionAppointments=_applyPendingSyncGuard('nutrition_appointments',d.map(r=>({...r,athleteId:r.athlete_id,registeredBy:r.registered_by,registeredById:r.registered_by_id,registeredAt:r.registered_at,responsavelId:r.responsavel_id,responsavelName:r.responsavel_name,rsvpStatus:r.rsvp_status,rsvpReason:r.rsvp_reason,rsvpRespondedAt:r.rsvp_responded_at})))],
       ['nutrition_gameday_plan','nutritionGameDayPlan',(d)=>{const r=d[0];APP.nutritionGameDayPlan=r?{id:r.id,wake:r.wake,preGameMeal:r.pre_game_meal,hydration:r.hydration,snack:r.snack,postGame:r.post_game,updatedAt:r.updated_at,updatedBy:r.updated_by,updatedById:r.updated_by_id}:null;}],
       ['code_of_conduct','codeOfConduct',(d)=>{const r=d[0];APP.codeOfConduct=r?{id:r.id,active:r.active,version:r.version,publishedAt:r.published_at,publishedBy:r.published_by,publishedById:r.published_by_id,sections:r.sections||null,sectionsUpdatedAt:r.sections_updated_at,sectionsUpdatedBy:r.sections_updated_by}:null;}],
       ['away_game_guide','guiaoJogoFora',(d)=>{const r=d[0];APP.guiaoJogoFora=r?{id:r.id,sections:r.sections||null,sectionsUpdatedAt:r.sections_updated_at,sectionsUpdatedBy:r.sections_updated_by}:null;}],
-      ['estagios','estagios',(d)=>APP.estagios=d.map(r=>({id:r.id,teamId:r.team_id,gameId:r.game_id||'',titulo:r.titulo,local:r.local,dataInicio:r.data_inicio,dataFim:r.data_fim,transporteIda:r.transporte_ida,transporteVolta:r.transporte_volta,refeicoes:r.refeicoes,notes:r.notes,quartos:r.quartos||[],convocatoria:r.convocatoria||[],seenBy:r.seen_by||[],rsvp:r.rsvp||{},createdAt:r.created_at,createdBy:r.created_by,createdById:r.created_by_id}))],
+      ['estagios','estagios',(d)=>APP.estagios=_applyPendingSyncGuard('estagios',d.map(r=>({id:r.id,teamId:r.team_id,gameId:r.game_id||'',titulo:r.titulo,local:r.local,dataInicio:r.data_inicio,dataFim:r.data_fim,transporteIda:r.transporte_ida,transporteVolta:r.transporte_volta,refeicoes:r.refeicoes,notes:r.notes,quartos:r.quartos||[],convocatoria:r.convocatoria||[],seenBy:r.seen_by||[],rsvp:r.rsvp||{},createdAt:r.created_at,createdBy:r.created_by,createdById:r.created_by_id})))],
       // Playbook (sps-v201): biblioteca tática reutilizável — tabela dedicada própria,
       // mesmo padrão exato de estagios/games (upsert por linha, nunca no blob clubs.meta).
       // sps-v204: arrows/hiddenOwn/markerColors (evolução visual de marcadores/setas) —
       // mesmo padrão ||[]/||{} já usado nos restantes campos jsonb desta tabela.
-      ['playbook','playbook',(d)=>APP.playbook=d.map(r=>({id:r.id,teamId:r.team_id,title:r.title,category:r.category,submomento:r.submomento,formation:r.formation,description:r.description,videoUrl:r.video_url,positions:r.positions||{},opponents:r.opponents||[],ball:r.ball||null,fullView:!!r.full_view,facingUp:!!r.facing_up,snapshots:r.snapshots||[],athleteAssign:r.athlete_assign||{},createdAt:r.created_at,createdBy:r.created_by,createdById:r.created_by_id,updatedAt:r.updated_at,arrows:r.arrows||[],hiddenOwn:r.hidden_own||[],markerColors:r.marker_colors||{}}))],
-      ['hydration_records','hydrationRecords',(d)=>APP.hydrationRecords=d.map(r=>({...r,athleteId:r.athlete_id,eventId:r.event_id,sessionType:r.session_type,preWeight:r.pre_weight,postWeight:r.post_weight,fluidsL:r.fluids_l,urineL:r.urine_l,durationH:r.duration_h,sweatRate:r.sweat_rate,weightLossPct:r.weight_loss_pct,registeredBy:r.registered_by,registeredById:r.registered_by_id,updatedAt:r.updated_at}))],
-      ['physical_test_results','physicalTestResults',(d)=>APP.physicalTestResults=d.map(r=>({...r,athleteId:r.athlete_id,teamId:r.team_id,testId:r.test_id,levelRaw:r.level_raw,etapaRaw:r.etapa_raw||undefined,createdBy:r.created_by,createdById:r.created_by_id,createdAt:r.created_at}))],
+      ['playbook','playbook',(d)=>APP.playbook=_applyPendingSyncGuard('playbook',d.map(r=>({id:r.id,teamId:r.team_id,title:r.title,category:r.category,submomento:r.submomento,formation:r.formation,description:r.description,videoUrl:r.video_url,positions:r.positions||{},opponents:r.opponents||[],ball:r.ball||null,fullView:!!r.full_view,facingUp:!!r.facing_up,snapshots:r.snapshots||[],athleteAssign:r.athlete_assign||{},createdAt:r.created_at,createdBy:r.created_by,createdById:r.created_by_id,updatedAt:r.updated_at,arrows:r.arrows||[],hiddenOwn:r.hidden_own||[],markerColors:r.marker_colors||{}})))],
+      ['hydration_records','hydrationRecords',(d)=>APP.hydrationRecords=_applyPendingSyncGuard('hydration_records',d.map(r=>({...r,athleteId:r.athlete_id,eventId:r.event_id,sessionType:r.session_type,preWeight:r.pre_weight,postWeight:r.post_weight,fluidsL:r.fluids_l,urineL:r.urine_l,durationH:r.duration_h,sweatRate:r.sweat_rate,weightLossPct:r.weight_loss_pct,registeredBy:r.registered_by,registeredById:r.registered_by_id,updatedAt:r.updated_at})))],
+      ['physical_test_results','physicalTestResults',(d)=>APP.physicalTestResults=_applyPendingSyncGuard('physical_test_results',d.map(r=>({...r,athleteId:r.athlete_id,teamId:r.team_id,testId:r.test_id,levelRaw:r.level_raw,etapaRaw:r.etapa_raw||undefined,createdBy:r.created_by,createdById:r.created_by_id,createdAt:r.created_at})))],
       // Suplementação (sps-v193): catálogo reutilizável + prescrição individual por atleta,
       // mesmo padrão de tabela dedicada que hydration_records. Ver doc "SPS — Suplementação:
       // Análise e Proposta". Só a Nutri gere (decisão do Roger) — sem equivalente no Fisio.
-      ['supplement_catalog','supplementCatalog',(d)=>APP.supplementCatalog=d.map(r=>({...r,informedSport:r.informed_sport}))],
-      ['supplement_prescriptions','supplementPrescriptions',(d)=>APP.supplementPrescriptions=d.map(r=>({...r,athleteId:r.athlete_id,supplementId:r.supplement_id,customName:r.custom_name,startDate:r.start_date,reviewDate:r.review_date,prescribedBy:r.prescribed_by,prescribedById:r.prescribed_by_id,prescribedAt:r.prescribed_at,updatedAt:r.updated_at,moments:r.moments||[]}))],
-      ['physio_appointments','fisioAppointments',(d)=>APP.fisioAppointments=d.map(r=>({...r,athleteId:r.athlete_id,registeredBy:r.registered_by,registeredById:r.registered_by_id,registeredAt:r.registered_at,responsavelId:r.responsavel_id,responsavelName:r.responsavel_name,rsvpStatus:r.rsvp_status,rsvpReason:r.rsvp_reason,rsvpRespondedAt:r.rsvp_responded_at}))],
-      ['schedule_events','schedule',(d)=>APP.schedule=d.map(r=>({...r,teamId:r.team_id,createdAt:r.created_at,horaConcentracao:r.hora_concentracao,localConcentracao:r.local_concentracao,guestIds:r.guest_ids||[],gymSheet:r.gym_sheet||null,rsvp:r.rsvp||{}}))],
-      ['training_plans','trainingPlans',(d)=>APP.trainingPlans=d.map(r=>({...r,athleteId:r.athlete_id,createdAt:r.created_at,doneAt:r.done_at,doneTime:r.done_time}))],
-      ['attendance_records','attendance',(d)=>APP.attendance=d.map(r=>({...r,eventId:r.event_id,athleteId:r.athlete_id,createdAt:r.created_at}))],
-      ['staff_users','users',(d)=>{APP.users=d.map(r=>({...r,isAdmin:r.is_admin,passwordHash:r.password_hash,createdAt:r.created_at,mustChangePwd:r.must_change_pwd!==undefined?r.must_change_pwd:r.mustChangePwd}));APP.users.forEach(u=>{if(u.role==='tecnico')u.role='treinador';});}],
-      ['athlete_anamnesis','anamnesis',(d)=>APP.anamnesis=d.map(r=>({id:r.id,athleteId:r.athlete_id,selfReport:r.self_report||{},selfReportUpdatedAt:r.self_report_updated_at,clinicalNotes:r.clinical_notes||'',clinicalNotesUpdatedAt:r.clinical_notes_updated_at,clinicalNotesUpdatedBy:r.clinical_notes_updated_by,clinicalNotesUpdatedById:r.clinical_notes_updated_by_id,fisioViewedAt:r.fisio_viewed_at}))],
+      ['supplement_catalog','supplementCatalog',(d)=>APP.supplementCatalog=_applyPendingSyncGuard('supplement_catalog',d.map(r=>({...r,informedSport:r.informed_sport})))],
+      ['supplement_prescriptions','supplementPrescriptions',(d)=>APP.supplementPrescriptions=_applyPendingSyncGuard('supplement_prescriptions',d.map(r=>({...r,athleteId:r.athlete_id,supplementId:r.supplement_id,customName:r.custom_name,startDate:r.start_date,reviewDate:r.review_date,prescribedBy:r.prescribed_by,prescribedById:r.prescribed_by_id,prescribedAt:r.prescribed_at,updatedAt:r.updated_at,moments:r.moments||[]})))],
+      ['physio_appointments','fisioAppointments',(d)=>APP.fisioAppointments=_applyPendingSyncGuard('physio_appointments',d.map(r=>({...r,athleteId:r.athlete_id,registeredBy:r.registered_by,registeredById:r.registered_by_id,registeredAt:r.registered_at,responsavelId:r.responsavel_id,responsavelName:r.responsavel_name,rsvpStatus:r.rsvp_status,rsvpReason:r.rsvp_reason,rsvpRespondedAt:r.rsvp_responded_at})))],
+      ['schedule_events','schedule',(d)=>APP.schedule=_applyPendingSyncGuard('schedule_events',d.map(r=>({...r,teamId:r.team_id,createdAt:r.created_at,horaConcentracao:r.hora_concentracao,localConcentracao:r.local_concentracao,guestIds:r.guest_ids||[],gymSheet:r.gym_sheet||null,rsvp:r.rsvp||{}})))],
+      ['training_plans','trainingPlans',(d)=>APP.trainingPlans=_applyPendingSyncGuard('training_plans',d.map(r=>({...r,athleteId:r.athlete_id,createdAt:r.created_at,doneAt:r.done_at,doneTime:r.done_time})))],
+      ['attendance_records','attendance',(d)=>APP.attendance=_applyPendingSyncGuard('attendance_records',d.map(r=>({...r,eventId:r.event_id,athleteId:r.athlete_id,createdAt:r.created_at})))],
+      ['staff_users','users',(d)=>{APP.users=_applyPendingSyncGuard('staff_users',d.map(r=>({...r,isAdmin:r.is_admin,passwordHash:r.password_hash,createdAt:r.created_at,mustChangePwd:r.must_change_pwd!==undefined?r.must_change_pwd:r.mustChangePwd})));APP.users.forEach(u=>{if(u.role==='tecnico')u.role='treinador';});}],
+      ['athlete_anamnesis','anamnesis',(d)=>APP.anamnesis=_applyPendingSyncGuard('athlete_anamnesis',d.map(r=>({id:r.id,athleteId:r.athlete_id,selfReport:r.self_report||{},selfReportUpdatedAt:r.self_report_updated_at,clinicalNotes:r.clinical_notes||'',clinicalNotesUpdatedAt:r.clinical_notes_updated_at,clinicalNotesUpdatedBy:r.clinical_notes_updated_by,clinicalNotesUpdatedById:r.clinical_notes_updated_by_id,fisioViewedAt:r.fisio_viewed_at})))],
       // Anamnese Alimentar (sps-v195) — mesmo padrão de athlete_anamnesis, tabela própria.
-      ['nutrition_diet_anamnesis','nutritionDietAnamnesis',(d)=>APP.nutritionDietAnamnesis=d.map(r=>({id:r.id,athleteId:r.athlete_id,selfReport:r.self_report||{},selfReportUpdatedAt:r.self_report_updated_at,nutriNotes:r.nutri_notes||'',nutriNotesUpdatedAt:r.nutri_notes_updated_at,nutriNotesUpdatedBy:r.nutri_notes_updated_by,nutriNotesUpdatedById:r.nutri_notes_updated_by_id,nutriViewedAt:r.nutri_viewed_at}))],
+      ['nutrition_diet_anamnesis','nutritionDietAnamnesis',(d)=>APP.nutritionDietAnamnesis=_applyPendingSyncGuard('nutrition_diet_anamnesis',d.map(r=>({id:r.id,athleteId:r.athlete_id,selfReport:r.self_report||{},selfReportUpdatedAt:r.self_report_updated_at,nutriNotes:r.nutri_notes||'',nutriNotesUpdatedAt:r.nutri_notes_updated_at,nutriNotesUpdatedBy:r.nutri_notes_updated_by,nutriNotesUpdatedById:r.nutri_notes_updated_by_id,nutriViewedAt:r.nutri_viewed_at})))],
       // Treino Extra: registo autoiniciado pela atleta (ginásio, corrida, treino em casa...),
       // sem ligação a schedule_events — tabela dedicada própria, mesmo padrão de pse_records/
       // wellness_records (série temporal, não singleton). UA calculado mas propositadamente
       // NÃO somado ao ACWR oficial (_acwrAt só lê APP.pse) — ver project_sps_treino_extra_atleta_plano.
-      ['extra_training_records','extraTrainings',(d)=>APP.extraTrainings=d.map(r=>({...r,athleteId:r.athlete_id,submittedAt:r.submitted_at}))],
+      ['extra_training_records','extraTrainings',(d)=>APP.extraTrainings=_applyPendingSyncGuard('extra_training_records',d.map(r=>({...r,athleteId:r.athlete_id,submittedAt:r.submitted_at})))],
       // Registos de Ginásio (Fase 2): um registo por atleta por sessão, vals[] paralelo a
       // event.gymSheet.exercises (mesmo índice = mesmo exercício). Tabela dedicada própria
       // (mesmo padrão de pse_records/attendance_records) em vez de meta blob — pode crescer
       // muito (1 linha por atleta por sessão de Ginásio). Ver project_sps_fichas_ginasio_fase2.
-      ['gym_records','gymRecords',(d)=>APP.gymRecords=d.map(r=>({...r,eventId:r.event_id,athleteId:r.athlete_id,rirGeral:r.rir_geral,updatedAt:r.updated_at,vals:r.vals||[],hiddenEx:r.hidden_ex||undefined,extraEx:r.extra_ex||undefined}))],
+      ['gym_records','gymRecords',(d)=>APP.gymRecords=_applyPendingSyncGuard('gym_records',d.map(r=>({...r,eventId:r.event_id,athleteId:r.athlete_id,rirGeral:r.rir_geral,updatedAt:r.updated_at,vals:r.vals||[],hiddenEx:r.hidden_ex||undefined,extraEx:r.extra_ex||undefined})))],
       // Biblioteca de Exercícios + Fichas de Ginásio: tabelas dedicadas desde
       // 01/09/2026 (antes viviam em clubs.meta e foram apagadas por sobreposição
       // 4 vezes seguidas por separadores com código antigo — ver
       // feedback_sps_biblioteca_exercicios_wipe). Fora do meta blob, um pushAppMeta()
       // de um separador desatualizado nunca mais consegue tocar nestes dados.
-      ['exercises','exercises',(d)=>APP.exercises=d.map(r=>({id:r.id,cat:r.cat,name:r.name,muscles:r.muscles,diff:r.diff,equip:r.equip,desc:r.desc,img:r.img,videoUrl:r.video_url||''}))],
-      ['gym_sheets','gymSheets',(d)=>APP.gymSheets=d.map(r=>({id:r.id,title:r.title,phase:r.phase,notes:r.notes,exercises:r.exercises||[],createdAt:r.created_at}))],
+      ['exercises','exercises',(d)=>APP.exercises=_applyPendingSyncGuard('exercises',d.map(r=>({id:r.id,cat:r.cat,name:r.name,muscles:r.muscles,diff:r.diff,equip:r.equip,desc:r.desc,img:r.img,videoUrl:r.video_url||''})))],
+      ['gym_sheets','gymSheets',(d)=>APP.gymSheets=_applyPendingSyncGuard('gym_sheets',d.map(r=>({id:r.id,title:r.title,phase:r.phase,notes:r.notes,exercises:r.exercises||[],createdAt:r.created_at})))],
       // Unidades de Treino: tabela dedicada própria desde 15/09/2026 (antes viviam em
       // clubs.meta.trainings e dessincronizavam do Planeamento sempre que uma edição
       // em lote coincidia com um dispositivo desatualizado a gravar — ver CLAUDE.md
       // do projeto, incidente #2). Mesmo padrão de athletes/staff_users/
       // schedule_events: upsert linha a linha, imune ao overwrite do blob `meta`
       // inteiro.
-      ['trainings','trainings',(d)=>APP.trainings=d.map(r=>({...r,eventId:r.event_id,localConcentracao:r.local_concentracao,horaConcentracao:r.hora_concentracao,horaInicio:r.hora_inicio,horaFim:r.hora_fim,teamId:r.team_id,guestIds:r.guest_ids||[],exercises:r.exercises||{aquecimento:[],principal:[],jogo:[],retorno:[]},pdfImported:r.pdf_imported,pdfImportedAt:r.pdf_imported_at,pdfImportedName:r.pdf_imported_name}))],
+      ['trainings','trainings',(d)=>APP.trainings=_applyPendingSyncGuard('trainings',d.map(r=>({...r,eventId:r.event_id,localConcentracao:r.local_concentracao,horaConcentracao:r.hora_concentracao,horaInicio:r.hora_inicio,horaFim:r.hora_fim,teamId:r.team_id,guestIds:r.guest_ids||[],exercises:r.exercises||{aquecimento:[],principal:[],jogo:[],retorno:[]},pdfImported:r.pdf_imported,pdfImportedAt:r.pdf_imported_at,pdfImportedName:r.pdf_imported_name})))],
       // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
       // mesmo padrão de trainings/athletes). IMPORTANTE: os campos jsonb (liveSession,
       // playerPositions, etc.) mapeiam para `undefined` quando a coluna vem null/ausente
@@ -24951,6 +24958,28 @@ function _dequeueSync(table,id){
     localStorage.setItem(DK,JSON.stringify(APP));
   }
 }
+// ─── Proteção geral contra pullCloud a apagar escritas locais ainda pendentes (sps-v258) ──
+// Pedido do Roger depois do check-up da Hidratação: o mesmo erro "desaparece o registo"
+// que já tínhamos visto no PSE (sps-v256) existia, por construção, em QUALQUER tabela
+// puxada por pullCloud() — cada setter do array `pulls` fazia sempre um replace cego do
+// array local (APP.x = d.map(...)), sem nunca olhar para o que podia estar pendente de
+// sincronizar. Isto só nunca tinha rebentado visivelmente fora do PSE/Hidratação por
+// coincidência de timing, não porque as outras tabelas estivessem protegidas. `games` já
+// tinha a sua própria proteção dedicada (_gdLiveGamesAtRisk, ver incidente #3 do CLAUDE.md)
+// — esta função generaliza a mesma ideia (nunca deixar uma leitura da cloud apagar algo
+// local mais recente) a todas as outras tabelas, agora que cloudUpsert() marca o registo
+// como pendente logo no início do pedido (ver mais abaixo), não só depois de falhar.
+function _applyPendingSyncGuard(table,fresh){
+  const pending=(APP._syncQueue||[]).filter(q=>q.table===table);
+  if(!pending.length)return fresh;
+  const byId={};
+  fresh.forEach(r=>{ if(r&&r.id)byId[r.id]=r; });
+  pending.forEach(q=>{ if(q.row&&q.row.id)byId[q.row.id]=q.row; });
+  const freshIds=new Set(fresh.filter(r=>r&&r.id).map(r=>r.id));
+  const merged=fresh.map(r=>(r&&r.id&&byId[r.id]!==undefined)?byId[r.id]:r);
+  pending.forEach(q=>{ if(q.row&&q.row.id&&!freshIds.has(q.row.id))merged.push(q.row); });
+  return merged;
+}
 let _flushingSyncQueue=false;
 async function _flushSyncQueue(){
   if(_flushingSyncQueue||!_supa||!_cid)return;
@@ -24968,6 +24997,15 @@ async function _flushSyncQueue(){
 }
 async function cloudUpsert(table,row,_isRetry){
   if(!_supa||!_cid)return;
+  // sps-v258: entra na fila de pendentes JÁ AQUI, antes do pedido à cloud — não só depois
+  // de falhar (como até aqui). Fecha a janela de corrida em que um pullCloud() concorrente
+  // (ex: visibilitychange ao voltar da app em 2º plano, rede fraca no balneário) lia uma
+  // cópia da cloud ainda sem este registo e substituía o array local inteiro, fazendo o
+  // dado "desaparecer" do dispositivo mesmo este upsert vindo a ter sucesso a seguir — foi
+  // exatamente isto que causava o erro "Regista primeiro o teu peso de hoje" na Hidratação
+  // mesmo depois da atleta já ter registado. _applyPendingSyncGuard (chamado pelos setters
+  // do pullCloud()) é que lê esta fila para proteger a leitura.
+  if(row&&row.id)_enqueueSync(table,row);
   try{
     const schema=_CLOUD_TABLE_SCHEMA[table];
     let payload;

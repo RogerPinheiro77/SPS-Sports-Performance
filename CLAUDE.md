@@ -7488,3 +7488,113 @@ estava no v256, que a proteção mais completa (impedir também que um
 `pullCloud()` apague da memória um registo ainda não confirmado — eliminaria
 de vez o sintoma do formulário a reaparecer) continua por fazer, a avaliar
 com o Roger se compensa como próximo passo.
+
+## sps-v258 (14/12/2026): proteção geral contra pullCloud apagar escritas locais ainda pendentes — generalização do fix do PSE/Hidratação a TODAS as tabelas
+
+O Roger reportou um erro concreto na Hidratação: "as atletas queixam-se que
+submetem bem a pesagem pré treino, e as vezes quando vao para colocar a pós,
+da erro" — pediu uma análise exaustiva da comunicação app atleta/plataforma e
+perguntou explicitamente se não valia a pena evoluir a plataforma de forma
+mais ampla em vez de um remendo pontual.
+
+**Investigação:** confirmado por SQL direto contra a Supabase (JOIN
+`schedule_events`/`hydration_records`/`nutrition_records` em vários dias de
+Treino, 25/11–14/12) que em vários dias 7 atletas tinham completado o
+Registo de Peso diário (`nutrition_records`, `source='atleta'`) mas ZERO
+tinham conseguido completar o passo "Pós" da Hidratação nesse mesmo dia — só
+um dia (30/11) teve sucesso (3 atletas). O erro visível ("Regista primeiro o
+teu peso de hoje no Registo de Peso") só devia aparecer quando a atleta não
+tinha mesmo registado o peso — mas os dados mostravam que ela já tinha.
+
+**Causa raiz, mesma classe de bug já documentada nos Incidentes #1-#4 e no
+sps-v175/v182 deste ficheiro, mas numa forma ainda não coberta:** o
+`pullCloud()` tem um array `pulls` com um setter por tabela, e — à exceção
+de `games` (proteção dedicada `_gdLiveGamesAtRisk`, ver Incidente #3) —
+TODOS faziam sempre um replace cego do array local
+(`APP.x=d.map(...)`), sem olhar para o que podia estar a meio de ser
+gravado. Cenário real: atleta regista o peso de hoje (grava em
+`nutrition_records`, via `cloudUpsert`, que faz o pedido à cloud mas não
+espera por ele de forma bloqueante) → telemóvel vai a 2º plano ou a rede do
+balneário atrasa a resposta → `visibilitychange` dispara `pullCloud()` →
+esse pull lê a cloud ainda SEM o registo que está em trânsito → o setter
+substitui `APP.nutritionAssessments` inteiro por essa cópia desatualizada →
+o registo de peso "desaparece" do dispositivo mesmo tendo sido gravado com
+sucesso a seguir → a atleta tenta a Hidratação Pós, a pré-condição
+("já registaste o peso de hoje?") falha, e aparece o erro. Exatamente o
+mesmo mecanismo já isolado e corrigido para o PSE no sps-v256/v257 (fila de
+pendentes + id determinístico), mas que nunca tinha sido generalizado às
+outras ~25 tabelas puxadas por `pullCloud()` — cada uma delas com o mesmo
+risco latente, só ainda não observado na prática por coincidência de
+timing.
+
+Apresentado ao Roger um quadro comparativo de exposição (PSE ✅ protegido
+desde o sps-v256/v257; Wellness ✅ já tinha id determinístico; Peso diário,
+Hidratação e Treino extra ❌ sem proteção nenhuma; Jogos ✅ já tinha a sua
+proteção bespoke). Perguntado se avançava só com o fix da Hidratação ou com
+a proteção geral — Roger respondeu explicitamente: **"FAZEMOS JA A GERAL,
+DE FORMA A FICAR TUDO PROTEGIDO E A FUNCIONAR"**.
+
+**O que foi construído — fecha exatamente o ponto em aberto deixado no
+sps-v257 ("impedir também que um pullCloud() apague da memória um registo
+ainda não confirmado"), generalizado a toda a plataforma:**
+
+1. **`cloudUpsert(table,row,_isRetry)` passou a chamar `_enqueueSync(table,
+   row)` logo no início, ANTES do pedido à cloud** — não só depois de uma
+   falha, como até aqui (sps-v257). Isto fecha a janela de corrida em si:
+   enquanto o pedido está em trânsito, o registo já está marcado como
+   "pendente", disponível para qualquer `pullCloud()` concorrente que corra
+   nesse intervalo. `_dequeueSync` continua a remover a entrada no sucesso,
+   sem alterações.
+2. **Nova função `_applyPendingSyncGuard(table,fresh)`**, logo a seguir a
+   `_dequeueSync`: olha para `APP._syncQueue` à procura de entradas dessa
+   tabela e faz o merge com o array fresco vindo da cloud — se o id já
+   existe no array fresco, é substituído pela versão local pendente (local
+   ganha, porque é sempre mais recente do que uma leitura que pode ter
+   corrido a meio do envio); se não existe ainda (registo mesmo novo,
+   nunca confirmado), é acrescentado ao array. Mesmo espírito do
+   `_gdLiveGamesAtRisk` do Incidente #3, generalizado para qualquer tabela.
+3. **Todos os setters do array `pulls` de `pullCloud()` passaram a usar
+   este guard** — `athletes`, `wellness_records`, `pse_records`,
+   `injuries`, `treatments`, `nutrition_records`, `nutrition_plans`,
+   `nutrition_appointments`, `estagios`, `playbook`, `hydration_records`,
+   `physical_test_results`, `supplement_catalog`,
+   `supplement_prescriptions`, `physio_appointments`, `schedule_events`,
+   `training_plans`, `attendance_records`, `staff_users` (preservando o
+   `.forEach` que normaliza `role==='tecnico'`, aplicado depois do guard),
+   `athlete_anamnesis`, `nutrition_diet_anamnesis`, `extra_training_records`,
+   `gym_records`, `exercises`, `gym_sheets`, `trainings`. Ficaram de fora
+   de propósito: `games` (já tem a sua própria proteção dedicada, mais
+   sofisticada, desde o Incidente #3 — não precisa e não deve ser tocada) e
+   3 configs singleton que usam `d[0]` em vez de array
+   (`nutrition_gameday_plan`, `code_of_conduct`, `away_game_guide` — risco
+   bem mais baixo, editados raramente, não é dado submetido pelas atletas).
+4. **`saveHydraRecord()`: id do registo novo passou de aleatório
+   (`'hy'+Date.now()+Math.random...`) para determinístico
+   (`'hy_'+athleteId+'_'+eventId`)** — mesmo fix já aplicado ao PSE no
+   sps-v256, defesa em profundidade: mesmo fora de um cenário coberto pela
+   proteção acima (ex: dois dispositivos a gravar ao mesmo tempo o Pré e o
+   Pós de um Jogo, que são duas chamadas separadas a esta função), o
+   `upsert` por id (`onConflict:'id'`) cai sempre na mesma linha em vez de
+   arriscar criar um duplicado.
+
+Testado: `node --check` ao bloco `<script>` extraído (sem erros); harness
+isolado em Node (vm) com o código REAL extraído do ficheiro
+(`_enqueueSync`, `_dequeueSync`, `_applyPendingSyncGuard`, `cloudUpsert`,
+`_hydraRecordFor`, `saveHydraRecord`) e uma "base de dados" simulada com
+latência configurável, reproduzindo exatamente a corrida relatada: (1) com
+a proteção, um pull a meio de um registo de peso em trânsito já não apaga
+o registo local, e a Hidratação Pós deixaria de dar o erro reportado; (2)
+confirmado também o inverso — reproduzindo o mesmo cenário sem a proteção
+(setter antigo, sem guard), o registo desaparece mesmo, provando que o
+teste reproduz o bug real e não só um caso de laboratório; (3) a fila fica
+vazia depois do envio terminar com sucesso; (4) duas gravações seguidas de
+Hidratação (Pré depois Pós) para a mesma atleta+jogo, mesmo com o array
+local resetado entre as duas (pior caso), produzem sempre uma única linha
+na cloud graças ao id determinístico.
+
+**Ainda por fazer:** nada pendente para este pedido — era precisamente o
+ponto que tinha ficado em aberto no sps-v257. Pedir ao Roger para avisar as
+atletas para voltarem a tentar o registo de Hidratação Pós depois desta
+atualização chegar aos dispositivos (Service Worker `sps-v258`); se alguma
+continuar a ver o erro depois disso, é sinal de um cenário novo, não esta
+mesma corrida.
