@@ -7636,3 +7636,78 @@ amador de Machico, risco de confusão com o C.S. Marítimo profissional do Funch
 encontrado um emblema próprio fiável). Se o Roger tiver os emblemas destes 3 à mão (ex. foto do
 boné/equipamento, ou um ficheiro que o próprio clube tenha enviado), é só enviar que se aplica
 da mesma forma.
+
+## sps-v259 (14/12/2026): fix — importar a classificação de uma nova fase apagava a da fase anterior
+
+Roger perguntou "já criaste a 2ª fase da competição na plataforma?" — confirmado que sim, os
+jogos da 2ª Fase (Subida, Série Norte) já existiam e já apareciam corretamente agrupados sob o
+mesmo cartão "Campeonato Nacional Feminino" em Competições (a app agrupa por nome de
+competição, não por fase — `_compGamesFor` já faz correspondência por prefixo, nenhum cartão
+novo era preciso). Ao investigar isso, identificado um bug real ainda por acontecer:
+`APP.config.classificacoes[compName]` só guardava **uma única tabela plana** por competição
+(`{rows,ownEquipa,updatedAt}`) — importar a classificação da 2ª Fase, assim que começasse a
+sair, iria **substituir/apagar** a tabela da 1ª Fase já guardada sob a mesma chave. Reportado
+ao Roger, que pediu para resolver já ("resolve ja").
+
+**O que foi construído — `classificacoes[compName]` passa a guardar várias tabelas, uma por
+fase, nunca uma só:**
+- `_classifFaseFromComp(compName,gComp)`: deriva o nome da "fase" a partir do campo `comp` de
+  um jogo — remove o prefixo da competição (` — `/` - `) e o sufixo de jornada/final/play-off
+  (ex. `"... — 2ª Fase (Subida) — Série Norte — Jornada 1"` → `"2ª Fase (Subida) — Série
+  Norte"`). Devolve `null` se o jogo não pertence a essa competição, `'Fase Única'` se não
+  sobrar nenhum sufixo de fase.
+- `_compFasesWithDates(compName)`: agrupa os jogos de uma competição por fase derivada,
+  calculando a janela de datas (`minDate`/`maxDate`) de cada uma.
+- `_compFaseAt(compName,atDate)`: a fase "em curso" numa data — dentro da janela de alguma
+  fase, é essa; numa folga entre fases (a mais comum: uma já terminou, a seguinte ainda não
+  teve jogos), prefere a PRÓXIMA a começar em vez da última já terminada — é para aí que as
+  atenções já estão viradas, e é exatamente o que evita o bug: hoje (14/12), com a 1ª Fase já
+  terminada (22/11) e a 2ª Fase ainda sem jogos (1º jogo a 20/12), a fase sugerida já é "2ª Fase
+  (Subida) — Série Norte", nunca "1ª Fase". Só depois de todas as fases terem terminado é que
+  cai na última. Usada tanto para sugerir a Fase no formulário de importação (à data de hoje)
+  como na migração do formato antigo (à data do próprio `updatedAt` antigo, nunca à de hoje —
+  ver `_classifFases` abaixo).
+- `_classifFases(compName)`: lê `classificacoes[compName]`; se ainda estiver no formato antigo
+  (uma tabela plana), migra automaticamente para `{[fase]:tabela}` — a fase escolhida é a que
+  estava em curso à DATA do `updatedAt` da tabela antiga (nunca a de hoje, para não rotular
+  dados históricos com a fase errada), grava e sincroniza a partir do próprio dispositivo que
+  fez a leitura. Migração feita deliberadamente no cliente (nunca por SQL direto no blob
+  `clubs.meta`), pelo mesmo motivo já documentado nos Incidentes #1-#4 deste ficheiro: uma
+  edição direta no blob fica exposta à janela em que uma sessão desatualizada o sobrescreve de
+  volta ao formato antigo; uma migração disparada por leitura, no dispositivo que acabou de
+  sincronizar, não tem essa janela.
+- `applyCampImport()`: novo campo "Fase" no formulário (pré-preenchido, sempre editável), grava
+  agora em `classificacoes[compName][fase]` em vez de substituir a chave inteira. Corrigido de
+  passagem um bug pré-existente, arrastado desde a mudança desta UI de Jogos para Competições a
+  17/09 (sps-v160): esta função e `parseCampPaste()` continuavam a chamar `renderJogos()` no
+  fim, que já não é onde esta UI vive — corrigido para `renderCompeticoes()`.
+- `_campImportPreviewHtml()`: novo campo `#camp-import-fase`, pré-preenchido via
+  `_compFaseAt` à data de hoje; aviso explicativo ("cada fase guarda a sua própria tabela —
+  importar a 2ª Fase não apaga a da 1ª, desde que o nome da Fase seja diferente").
+- `_classifCompCardHtml(comp)`: passou a mostrar TODAS as fases guardadas dessa competição
+  (uma tabela por fase, mais recente primeiro), em vez de uma só.
+- `_dashClassifCardHtml(nextGame)`: resolve a fase certa a partir do próximo jogo
+  (`_classifFaseFromComp`); se essa fase ainda não tiver tabela guardada, cai para a fase
+  guardada mais recentemente em vez de não mostrar nada.
+
+SW bump para `sps-v259`. Testado: `node --check` ao ficheiro inteiro; harness isolado em Node
+(`_classifFaseFromComp`/`_compFasesWithDates`/`_compFaseAt`/`_compCurrentFaseLabel`/
+`_classifFases` extraídas do próprio ficheiro, com os jogos reais da 1ª/2ª Fase e a tabela
+antiga real da 1ª Fase como fixture) — 13 verificações: derivação da fase a partir de
+`g.comp` (jornada normal, Série Norte, final sem número, competição diferente → `null`);
+migração do formato antigo atribui corretamente a tabela à "1ª Fase" (data do `updatedAt`
+antigo, nunca a de hoje) e sobrevive intacta; migração só grava/sincroniza uma vez (2ª leitura
+não repete); importar a 2ª Fase a seguir mantém a 1ª Fase guardada ao lado, sem a substituir —
+o cenário exato relatado; `_compFaseAt`/`_compCurrentFaseLabel` a 14/12 (folga entre fases)
+apontam para a 2ª Fase, não para a 1ª já terminada (o bug identificado e corrigido antes de
+publicar: a 1ª versão do algoritmo devolvia a última fase já COMEÇADA em vez de preferir a
+próxima, o que faria o formulário sugerir por defeito sobrescrever a 1ª Fase mesmo agora);
+`_compFaseAt` a 21/12 (dentro da janela da 2ª Fase) e a 09/11 (dentro da janela da 1ª Fase, caso
+da migração) continuam corretos; competição sem jogos com `comp` associado (ex. Taça) devolve
+`''` em vez de rebentar. Verificação visual ao vivo não foi feita nesta sessão.
+
+**Ainda por fazer:** nada pendente para este pedido. Pedir ao Roger para confirmar
+visualmente, depois de `sps-v259` chegar aos dispositivos, que o cartão de Competições mostra
+as duas fases lado a lado assim que a 2ª Fase tiver classificação importada — e lembrar que o
+campo "Fase" no formulário de importação continua sempre editável, para o caso de uma
+competição ter nomes de fase fora do padrão habitual (" — Nª Fase (...)").

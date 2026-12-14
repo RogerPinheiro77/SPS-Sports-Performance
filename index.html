@@ -5938,28 +5938,113 @@ function parseCampPaste(){
     toast('Não consegui interpretar — confirma se colaste a página da classificação','err');
     _campImportRows=null;
   }
-  renderJogos();
+  renderCompeticoes();
+}
+// Deriva o rótulo de "fase" de uma competição a partir do campo g.comp de um Jogo —
+// remove o nome da competição e, no fim, "— Jornada N"/"— Final N"/"— Play-off N",
+// ficando só a parte que identifica a fase/série (ex: "1ª Fase", "2ª Fase (Subida) —
+// Série Norte"). Jogos sem comp, ou de outra competição, devolvem null. sps-v259.
+function _classifFaseFromComp(compName,gComp){
+  if(!gComp)return null;
+  let rest=null;
+  if(gComp===compName)rest='';
+  else if(gComp.startsWith(compName+' — '))rest=gComp.slice(compName.length+3);
+  else if(gComp.startsWith(compName+' - '))rest=gComp.slice(compName.length+3);
+  if(rest==null)return null;
+  rest=rest.replace(/\s*[—-]\s*(Jornada|Final|Play-?off)\s*\d+\s*$/i,'').trim();
+  return rest||'Fase Única';
+}
+// Fases distintas de uma competição, com a data mais antiga/recente de jogos de
+// cada uma — usado para escolher, por omissão, a fase "em curso" numa dada data
+// (hoje, para pré-preencher o formulário de importação; ou a data de um import
+// antigo, para a migração automática do formato antigo de classificacoes abaixo).
+function _compFasesWithDates(compName){
+  const byFase={};
+  _compGamesFor(compName).forEach(g=>{
+    const fase=_classifFaseFromComp(compName,g.comp);
+    if(!fase)return;
+    if(!byFase[fase])byFase[fase]={fase,minDate:g.date,maxDate:g.date};
+    else{if(g.date<byFase[fase].minDate)byFase[fase].minDate=g.date;if(g.date>byFase[fase].maxDate)byFase[fase].maxDate=g.date;}
+  });
+  return Object.values(byFase).sort((a,b)=>a.minDate.localeCompare(b.minDate));
+}
+// Fase "em curso" numa data: se a data cai dentro do intervalo [minDate,maxDate]
+// de alguma fase (já tem jogos a decorrer nesse intervalo), é essa; senão, numa
+// "folga" entre fases (ex: 1ª Fase já terminou, 2ª Fase ainda não teve o 1º jogo),
+// prefere-se a PRÓXIMA fase a começar — é para onde as atenções já estão viradas
+// — em vez da última que já terminou, que ficaria "escondida" por baixo dela nas
+// tabelas de classificação; só depois de todas as fases já terem terminado é que
+// volta a cair na última. Usado tanto para sugerir a Fase no formulário de
+// importação (hoje) como na migração automática do formato antigo (ver abaixo,
+// com a data do próprio updatedAt antigo).
+function _compFaseAt(compName,atDate){
+  const fases=_compFasesWithDates(compName);
+  if(!fases.length)return '';
+  const within=fases.find(f=>f.minDate<=atDate&&atDate<=f.maxDate);
+  if(within)return within.fase;
+  const upcoming=fases.find(f=>f.minDate>atDate);
+  if(upcoming)return upcoming.fase;
+  return fases[fases.length-1].fase;
+}
+function _compCurrentFaseLabel(compName){return _compFaseAt(compName,today());}
+// Atualiza o campo de Fase no formulário de importação quando a competição
+// selecionada muda, sugerindo a fase em curso dessa competição (ver acima) —
+// o Roger pode sempre corrigir/escrever outra coisa antes de guardar.
+function _onCampImportCompChange(){
+  const compSel=document.getElementById('camp-import-comp');
+  const faseEl=document.getElementById('camp-import-fase');
+  if(compSel&&faseEl)faseEl.value=_compCurrentFaseLabel(compSel.value);
+}
+// Dados de classificação de uma competição, sempre devolvidos no formato novo —
+// {faseLabel:{rows,ownEquipa,updatedAt}, ...} — para permitir guardar várias fases
+// (1ª Fase, 2ª Fase, etc.) sem a importação de uma apagar a das outras. sps-v259,
+// pedido do Roger: "quando quiser importar a classificação da 2ª Fase, isso ia
+// substituir a da 1ª Fase guardada no mesmo sítio" — até aqui
+// APP.config.classificacoes[nome] guardava sempre UMA tabela só, diretamente.
+// Migra automaticamente, na primeira leitura depois desta atualização, qualquer
+// dado ainda no formato antigo (um {rows,ownEquipa,updatedAt} direto, sem fase) —
+// a fase atribuída a esses dados antigos é a que estava "em curso" à data do
+// próprio updatedAt já guardado (não a de hoje), para não etiquetar dados de uma
+// fase já terminada como sendo da fase atual. Importante: esta escrita de migração
+// só acontece no dispositivo que a fizer, a partir do seu próprio estado já
+// sincronizado (nunca por SQL direto num blob partilhado) — evita exatamente o
+// mesmo bug de sobrescrita já documentado nos Incidentes #1-#4 deste ficheiro (um
+// dispositivo desatualizado a reverter um campo do blob meta).
+function _classifFases(compName){
+  const raw=(APP.config.classificacoes||{})[compName];
+  if(!raw)return {};
+  if(raw.rows){
+    const fase=_compFaseAt(compName,(raw.updatedAt||'').slice(0,10))||'Dados anteriores';
+    APP.config.classificacoes[compName]={[fase]:raw};
+    saveData();
+    if(_sync)pushAppMeta();
+  }
+  return APP.config.classificacoes[compName];
 }
 // sps-v147 (pedido do Roger, 08/09/2026): a tabela completa já era parseada por
 // _campParseHtml, mas só a linha própria era guardada. Agora guarda-se a tabela
-// inteira, por competição (APP.config.classificacoes[compName]) — necessário para
-// o card "Classificação" do Dashboard, que mostra a tabela da competição do
-// próximo jogo, não só a posição do Moreirense.
+// inteira, por competição E por fase (APP.config.classificacoes[compName][fase],
+// sps-v259 — ver _classifFases acima) — necessário para o card "Classificação" do
+// Dashboard, que mostra a tabela da competição/fase do próximo jogo, não só a
+// posição do Moreirense.
 function applyCampImport(){
   if(!_campImportRows||!_campImportRows.length)return toast('Nada para guardar — interpreta a tabela primeiro','err');
   const compSel=document.getElementById('camp-import-comp');
   const compName=compSel?compSel.value:'';
   if(!compName)return toast('Escolhe a competição antes de guardar','err');
+  const faseEl=document.getElementById('camp-import-fase');
+  const fase=(faseEl?faseEl.value:'').trim()||'Época';
   const ownSel=document.getElementById('camp-own-select');
   const ownEquipa=ownSel?ownSel.value:'';
   if(!ownEquipa)return toast('Confirma qual é a tua equipa na tabela','err');
   if(!APP.config.classificacoes)APP.config.classificacoes={};
-  APP.config.classificacoes[compName]={rows:_campImportRows,ownEquipa,updatedAt:new Date().toISOString()};
+  _classifFases(compName);// garante a migração do formato antigo antes de escrever ao lado
+  APP.config.classificacoes[compName][fase]={rows:_campImportRows,ownEquipa,updatedAt:new Date().toISOString()};
   saveData();
   if(_sync)pushAppMeta();
   _showCampImport=false;_campImportRows=null;
-  toast('Classificação atualizada ✓');
-  renderJogos();
+  toast('Classificação da '+fase+' atualizada ✓');
+  renderCompeticoes();
 }
 function _setTacaFase(){
   const el=document.getElementById('taca-fase-input');if(!el)return;
@@ -5981,11 +6066,14 @@ function _campImportPreviewHtml(){
   const teamOptions=_campImportRows.map(r=>`<option value="${escHtml(r.equipa)}" ${own&&own.equipa===r.equipa?'selected':''}>${escHtml(r.equipa)}</option>`).join('');
   const rowsHtml=_campImportRows.map(r=>`<tr style="${own&&own.equipa===r.equipa?'font-weight:800;background:rgba(74,222,128,.08)':''}">
     <td>${r.pos??'—'}</td><td>${escHtml(r.equipa)}</td><td style="text-align:center">${r.j??'—'}</td><td style="text-align:center">${r.v??'—'}</td><td style="text-align:center">${r.e??'—'}</td><td style="text-align:center">${r.d??'—'}</td><td style="text-align:center">${r.gm??'—'}</td><td style="text-align:center">${r.gs??'—'}</td><td style="text-align:center;font-weight:700">${r.pts??'—'}</td></tr>`).join('');
+  const firstComp=comps[0]?comps[0].name:'';
   return `<div class="al ${own?'al-g':'al-r'}" style="margin-top:10px">${own?`Encontrado: <strong>${escHtml(own.equipa)}</strong> — confirma os campos abaixo antes de guardar:`:`Não encontrei "${escHtml(APP.config.clubName||'')}" na tabela automaticamente — escolhe a tua equipa na lista abaixo.`}</div>
   <div class="fr" style="margin-top:8px">
-    <div class="form-g"><label class="fl">Competição</label><select class="fc" id="camp-import-comp">${compOptions}</select></div>
+    <div class="form-g"><label class="fl">Competição</label><select class="fc" id="camp-import-comp" onchange="_onCampImportCompChange()">${compOptions}</select></div>
+    <div class="form-g"><label class="fl">Fase (ex: 1ª Fase, 2ª Fase — Série Norte)</label><input class="fc" id="camp-import-fase" value="${escHtml(firstComp?_compCurrentFaseLabel(firstComp):'')}" placeholder="Época"></div>
     <div class="form-g"><label class="fl">A tua equipa</label><select class="fc" id="camp-own-select">${teamOptions}</select></div>
   </div>
+  <div class="al al-b" style="font-size:11px;margin-top:6px">Cada fase guarda a sua própria tabela — importar a 2ª Fase não apaga a classificação já guardada da 1ª Fase, desde que a Fase tenha um nome diferente.</div>
   <div class="tw" style="margin-top:10px;max-height:220px;overflow:auto"><table><thead><tr><th>Pos</th><th>Equipa</th><th>J</th><th>V</th><th>E</th><th>D</th><th>GM</th><th>GS</th><th>Pts</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
   <button class="btn btn-g" style="margin-top:8px" onclick="applyCampImport()">💾 Guardar Classificação</button>`;
 }
@@ -6001,9 +6089,13 @@ function _compGamesFor(name){
 // editar/remover, classificação completa se já houver dados importados (ou estado
 // vazio + import), e a lista de Jogos associados. Substitui o antigo card só de
 // classificação (sps-v147/133) — agora é o registo completo da competição, não só
-// a tabela; alimenta também o card do Dashboard (_dashClassifCardHtml, inalterado).
+// a tabela; alimenta também o card do Dashboard (_dashClassifCardHtml, abaixo).
+// sps-v259: mostra TODAS as fases guardadas (1ª Fase, 2ª Fase, etc. — ver
+// _classifFases), não só uma tabela — cada fase importada fica com a sua própria
+// tabela, ordenadas pela mais recente primeiro.
 function _classifCompCardHtml(comp){
-  const data=(APP.config.classificacoes||{})[comp.name];
+  const fases=_classifFases(comp.name);
+  const faseNomes=Object.keys(fases).sort((a,b)=>(fases[b].updatedAt||'').localeCompare(fases[a].updatedAt||''));
   const tipoLabel=COMP_TIPOS[comp.tipo]||COMP_TIPOS.liga;
   const linkBtn=(url,icon,label)=>url
     ?`<a href="${escHtml(url)}" target="_blank" rel="noopener" class="btn btn-xs btn-gh">${icon} ${label}</a>`
@@ -6016,14 +6108,16 @@ function _classifCompCardHtml(comp){
       <button class="btn btn-xs btn-gh" onclick="editCompetitionLinks('${escHtml(comp.name).replace(/'/g,"\\'")}')">✏️ Links</button>
       <button class="btn btn-xs btn-r" onclick="removeCompetition('${escHtml(comp.name).replace(/'/g,"\\'")}')">🗑️</button>
     </div></div>`;
-  const classifHtml=!data
+  const classifHtml=!faseNomes.length
     ?`<div class="empty" style="padding:16px"><div class="ei">🏆</div><p>Sem dados da classificação ainda</p><div class="esub">Importa da FPF/ZeroZero acima para ver a tabela</div></div>`
-    :(()=>{
+    :faseNomes.map(faseNome=>{
+      const data=fases[faseNome];
       const rowsHtml=data.rows.map(r=>`<tr style="${r.equipa===data.ownEquipa?'font-weight:800;background:rgba(74,222,128,.08)':''}">
         <td>${r.pos??'—'}</td><td>${escHtml(r.equipa)}</td><td style="text-align:center">${r.j??'—'}</td><td style="text-align:center">${r.v??'—'}</td><td style="text-align:center">${r.e??'—'}</td><td style="text-align:center">${r.d??'—'}</td><td style="text-align:center">${r.gm??'—'}</td><td style="text-align:center">${r.gs??'—'}</td><td style="text-align:center;font-weight:700">${r.pts??'—'}</td></tr>`).join('');
-      return `<div style="font-size:10px;color:var(--t2);margin-bottom:6px">Atualizado em ${fmtDate((data.updatedAt||'').slice(0,10))}</div>
-      <div class="tw"><table><thead><tr><th>Pos</th><th>Equipa</th><th>J</th><th>V</th><th>E</th><th>D</th><th>GM</th><th>GS</th><th>Pts</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
-    })();
+      return `<div style="margin-bottom:14px"><div style="font-size:11px;font-weight:700;margin-bottom:4px">${escHtml(faseNome)}</div>
+      <div style="font-size:10px;color:var(--t2);margin-bottom:6px">Atualizado em ${fmtDate((data.updatedAt||'').slice(0,10))}</div>
+      <div class="tw"><table><thead><tr><th>Pos</th><th>Equipa</th><th>J</th><th>V</th><th>E</th><th>D</th><th>GM</th><th>GS</th><th>Pts</th></tr></thead><tbody>${rowsHtml}</tbody></table></div></div>`;
+    }).join('');
   const games=_compGamesFor(comp.name);
   const gamesHtml=games.length?`<div style="margin-top:12px"><div class="fl" style="margin-bottom:6px">Jogos desta competição (${games.length})</div>
     <div class="tw" style="max-height:220px;overflow:auto"><table><thead><tr><th>Data</th><th>Adversário</th><th>Resultado</th><th></th></tr></thead><tbody>
@@ -6042,22 +6136,32 @@ function _abrirJogoDeCompeticao(id){navTo('jogos');openJogo(id);}
 // Mostra, para uma competição, os dados guardados em APP.config.classificacoes —
 // usado pelo card "Classificação" do Dashboard (sps-v147), resolvendo a competição
 // a partir do próximo jogo (_seasonBucketFor, mesma correspondência já usada no
-// Ranking/ícones). Tabela compacta, linha própria destacada.
+// Ranking/ícones). Tabela compacta, linha própria destacada. sps-v259: escolhe a
+// fase certa (1ª Fase, 2ª Fase, etc. — ver _classifFases) a partir do próprio
+// g.comp do próximo jogo, em vez de mostrar sempre "a" tabela da competição; se
+// não houver uma fase guardada com esse nome exato (ex: o Roger ainda não
+// importou a fase em curso), mostra a fase guardada mais recentemente em vez de
+// nada, para o card nunca aparecer vazio só por causa de um nome ligeiramente
+// diferente.
 function _dashClassifCardHtml(nextGame){
   if(!nextGame)return `<div style="color:var(--t2);font-size:11px;text-align:center;padding:20px">Sem próximo jogo agendado</div>`;
   const bucket=_seasonBucketFor(nextGame);
   if(!nextGame.comp||bucket.key==='outra'||bucket.key==='particular')
     return `<div style="color:var(--t2);font-size:11px;text-align:center;padding:20px">Sem competição associada ao próximo jogo</div>`;
-  const data=(APP.config.classificacoes||{})[bucket.key];
-  if(!data)
+  const fases=_classifFases(bucket.key);
+  const faseNomes=Object.keys(fases);
+  if(!faseNomes.length)
     return `<div class="empty" style="padding:12px"><div class="ei">🏆</div><p style="font-size:11px">Sem classificação de ${escHtml(bucket.label)}</p><div class="esub" style="font-size:10px">Importa em Competições</div></div>`;
+  const faseAlvo=_classifFaseFromComp(bucket.key,nextGame.comp);
+  const faseNome=(faseAlvo&&fases[faseAlvo])?faseAlvo:faseNomes.sort((a,b)=>(fases[b].updatedAt||'').localeCompare(fases[a].updatedAt||''))[0];
+  const data=fases[faseNome];
   const rowsHtml=data.rows.map(r=>`<tr style="${r.equipa===data.ownEquipa?'font-weight:800;background:rgba(74,222,128,.10)':''}">
     <td style="padding:3px 4px">${r.pos??'—'}</td>
     <td style="padding:3px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px" title="${escHtml(r.equipa)}">${escHtml(r.equipa)}</td>
     <td style="padding:3px 4px;text-align:center">${r.j??'—'}</td>
     <td style="padding:3px 4px;text-align:center;font-weight:700">${r.pts??'—'}</td>
   </tr>`).join('');
-  return `<div style="font-size:9px;color:var(--t2);margin-bottom:6px">${bucket.icon} ${escHtml(bucket.label)} · atualizado ${fmtDate((data.updatedAt||'').slice(0,10))}</div>
+  return `<div style="font-size:9px;color:var(--t2);margin-bottom:6px">${bucket.icon} ${escHtml(bucket.label)} — ${escHtml(faseNome)} · atualizado ${fmtDate((data.updatedAt||'').slice(0,10))}</div>
   <div style="max-height:190px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:10px"><thead><tr style="color:var(--t2)"><th style="text-align:left;padding:3px 4px">#</th><th style="text-align:left;padding:3px 4px">Equipa</th><th style="padding:3px 4px">J</th><th style="padding:3px 4px">Pts</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
 }
 // Página própria "Competições" (sps-v160, 17/09/2026) — pedido do Roger: "criar
