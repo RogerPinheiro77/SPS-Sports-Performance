@@ -744,7 +744,19 @@ function loadData(){
   APP.users.forEach(u=>{if(u.role==='tecnico')u.role='treinador';});
 }
 function saveData(){
-  localStorage.setItem(DK,JSON.stringify(APP));
+  // sps-v261: este setItem não pode ser deixado a rebentar sem rede de segurança — ver
+  // incidente "quota excedida" no CLAUDE.md. saveData() é chamado de CENTENAS de sítios
+  // em toda a app (qualquer gravação local), sempre de forma síncrona e nunca dentro de
+  // try/catch por quem chama; se o dispositivo estiver com o armazenamento cheio,
+  // localStorage.setItem lança QuotaExceededError e, sem este try/catch, essa exceção
+  // interrompe ali mesmo a função chamadora (ex: submitPSE() nunca chegava a repor o
+  // formulário/mostrar o toast de sucesso, mesmo o registo já estando em APP.pse em
+  // memória e o cloudUpsert já ter sido disparado). Em vez de deixar rebentar: avisa na
+  // consola e continua — os dados ficam só em memória nesta sessão (perdem-se se a
+  // página recarregar antes de a cloud confirmar), mas a app e a sincronização com a
+  // cloud continuam a funcionar normalmente, que é sempre preferível a travar tudo.
+  try{localStorage.setItem(DK,JSON.stringify(APP));}
+  catch(e){console.warn('[saveData] localStorage falhou (provavelmente quota excedida) — dados só em memória nesta sessão:',e);}
   if(_sync&&_supa&&_cid){
     pushAppMeta();
     // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3).
@@ -24687,7 +24699,18 @@ async function pullCloud(){
     }
     saveData();
     if(ROLE!=='atleta'&&_curPg)navTo(_curPg);
-  }catch(e){console.warn('pullCloud error',e);toast('Erro sync: '+e.message,'err');}
+  }catch(e){
+    console.warn('pullCloud error',e);
+    // sps-v261: mensagem mais clara especificamente para quota excedida (ver nota em
+    // _enqueueSync/saveData acima — era esta mensagem crua, vinda do saveData() no
+    // fim desta função, que as atletas viam no telemóvel esta noite, sem perceberem
+    // o que significava nem o que fazer).
+    if(/quota/i.test((e&&e.message)||'')){
+      toast('⚠️ Armazenamento do telemóvel cheio — liberta espaço (ex: apaga fotos/vídeos antigos) para a app voltar a guardar dados neste dispositivo. Os registos continuam a tentar sincronizar com a cloud.','err');
+    } else {
+      toast('Erro sync: '+e.message,'err');
+    }
+  }
 }
 // Fusão campo-a-campo das convocatórias — pedido do Roger, 04/09/2026: "não me parece
 // estar a ficar confirmado, vê se perderam confirmações". Investigação em Supabase
@@ -25061,7 +25084,19 @@ function _enqueueSync(table,row){
   const idx=APP._syncQueue.findIndex(q=>q.key===key);
   const entry={key,table,row:{...row},queuedAt:new Date().toISOString()};
   if(idx>=0)APP._syncQueue[idx]=entry; else APP._syncQueue.push(entry);
-  localStorage.setItem(DK,JSON.stringify(APP));
+  // sps-v261: causa raiz confirmada do incidente "atletas a ver 'Erro sync: quota
+  // excedida' e PSE a não chegar à cloud" (14/12/2026) — este setItem é chamado por
+  // cloudUpsert() logo ANTES do pedido de rede (ver comentário aí), fora de qualquer
+  // try/catch. Em dispositivos com o armazenamento perto do limite, o sps-v258
+  // aumentou muito a frequência destes setItem (toda e qualquer tabela, não só em
+  // falhas) — quando o setItem rebenta aqui com QuotaExceededError, a exceção síncrona
+  // impedia cloudUpsert() de sequer chegar ao bloco try/await que faz o pedido de rede
+  // real: o registo (ex: PSE) nunca saía do dispositivo, sem nenhum pedido a aparecer
+  // sequer nos logs da Supabase (confirmado — zero pedidos POST, nem falhados). Com o
+  // try/catch, a fila de pendentes fica só em memória nesta sessão se o armazenamento
+  // estiver cheio, mas o cloudUpsert() continua sempre para a tentativa de rede real.
+  try{localStorage.setItem(DK,JSON.stringify(APP));}
+  catch(e){console.warn('[_enqueueSync] localStorage falhou (provavelmente quota excedida) — fila de pendentes só em memória nesta sessão:',e);}
 }
 function _dequeueSync(table,id){
   if(!APP._syncQueue||!APP._syncQueue.length)return;
@@ -25069,7 +25104,8 @@ function _dequeueSync(table,id){
   const idx=APP._syncQueue.findIndex(q=>q.key===key);
   if(idx>=0){
     APP._syncQueue.splice(idx,1);
-    localStorage.setItem(DK,JSON.stringify(APP));
+    try{localStorage.setItem(DK,JSON.stringify(APP));}
+    catch(e){console.warn('[_dequeueSync] localStorage falhou (provavelmente quota excedida):',e);}
   }
 }
 // ─── Proteção geral contra pullCloud a apagar escritas locais ainda pendentes (sps-v258) ──

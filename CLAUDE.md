@@ -7749,3 +7749,91 @@ Verificação visual ao vivo não foi feita nesta sessão.
 **Ainda por fazer:** nada pendente para este pedido. Pedir ao Roger para confirmar
 visualmente, depois de `sps-v260` chegar aos dispositivos, que a nota aparece no cartão da 2ª
 Fase (Série Norte) enquanto não houver classificação importada para ela.
+
+## sps-v261 (14/12/2026): fix crítico — "Erro sync: quota excedida" bloqueava o PSE de chegar à
+## cloud (regressão do sps-v258), sem nenhum pedido sequer a sair do telemóvel
+
+Reportado pelo Roger na noite de 14/12 (treino UT54, 20:30): "O que é que se passa? Porque há
+atletas que já submeteram e está a dar erro." Investigação (SQL direto à Supabase +
+`mcp__Supabase__query_logs` contra `source='edge_logs'`) confirmou algo estranho: zero
+submissões de PSE na base de dados para o treino de hoje, mas também **zero pedidos POST/PATCH
+a `pse_records` em todo o dia** (nem sequer um pedido FALHADO) — ao mesmo tempo que
+`attendance_records`/`extra_training_records` tinham gravações bem sucedidas (201) a partir dos
+MESMOS dispositivos, na MESMA janela horária (19h27–21h28), afastando rede/RLS/autenticação como
+causa. Pedi ao Roger um print do erro exato que as atletas viam — decisivo para fechar o
+diagnóstico: **"Erro sync: The quota has been exceeded."**
+
+**Causa raiz confirmada:** `localStorage.setItem(DK,JSON.stringify(APP))` — chamado em 3 sítios
+(`saveData()`, `_enqueueSync()`, `_dequeueSync()`) — nunca esteve dentro de nenhum try/catch em
+nenhum deles. O sps-v258 (24h antes, 10:43 UTC do mesmo dia) generalizou `_enqueueSync()` a ser
+chamado por `cloudUpsert()` em TODAS as tabelas, logo no início do pedido — antes disso só
+acontecia depois de uma falha real. Isto multiplicou a frequência com que o APP inteiro
+(1338+ registos de PSE, dezenas de jogos com dados pesados de Gameday ao vivo, etc.) é
+serializado e gravado no `localStorage` a cada ação — e nalguns telemóveis (ex.: Android com
+pouco armazenamento livre, confirmado via logs como um dos dispositivos afetados esta noite)
+isso empurrou o tamanho total para lá do limite de quota do navegador para este site.
+
+O efeito em cadeia, confirmado com um harness Node (`vm`, funções reais extraídas do ficheiro,
+`localStorage.setItem` simulado a rebentar com `QuotaExceededError`, ver
+`test_quota_v261.js`) — e confirmado também que a versão ANTERIOR (sps-v260) reproduz
+exatamente este padrão com o mesmo harness:
+1. `submitPSE()` chama `cloudUpsert('pse_records',...)` sem `await` (sempre foi
+   fire-and-forget) — mas a 1ª linha de `cloudUpsert()` é `_enqueueSync(table,row)`, que corre
+   **de forma síncrona, ANTES de qualquer `try{}`/`await`** dentro dessa função. Quando o seu
+   `localStorage.setItem` rebentava com `QuotaExceededError`, a exceção interrompia
+   `cloudUpsert()` ali mesmo — o bloco `try{...await _supa.from(table).upsert(...)}` **nunca
+   chegava a correr**. Resultado exato: zero pedidos de rede para `pse_records`, nem sequer
+   um falhado — bate certo com os logs.
+2. Logo a seguir, `submitPSE()` chama `saveData()` (de forma síncrona, não fire-and-forget) —
+   cuja 1ª linha é o mesmo `localStorage.setItem` sem proteção. Quando rebentava pela mesma
+   razão, a exceção interrompia `submitPSE()` ali mesmo — as linhas seguintes (repor o
+   formulário, mostrar o toast de sucesso, re-render) nunca corriam. A atleta não via
+   confirmação nenhuma de sucesso.
+3. Esse mesmo `localStorage.setItem` sem proteção corre também no fim de `pullCloud()` (via o
+   seu próprio `saveData()`) — aí a exceção É apanhada pelo try/catch dessa função, e é esse
+   catch que mostrava a mensagem crua "Erro sync: The quota has been exceeded." que apareceu no
+   telemóvel da atleta (print enviado pelo Roger) — um pull concorrente (arranque da app,
+   `visibilitychange`, etc.) a falhar pela mesma razão, não ligado diretamente àquele toque no
+   botão de submeter, mas a aparecer no ecrã ao mesmo tempo.
+
+**Fix (sem reverter nenhuma proteção do sps-v258 — a proteção contra o pullCloud apagar
+escritas pendentes continua toda ativa; só a tornámos resiliente a um telemóvel com pouco
+espaço):**
+- `saveData()`, `_enqueueSync()`, `_dequeueSync()`: `localStorage.setItem` agora dentro de
+  try/catch — em falha, só um `console.warn` (os dados ficam só em memória nesta sessão,
+  perdem-se se a página recarregar antes de confirmar na cloud, mas a app e a sincronização com
+  a cloud continuam a funcionar normalmente). Crítico: isto significa que `cloudUpsert()` passa
+  sempre a chegar à tentativa real de pedido de rede, mesmo que o armazenamento local esteja
+  cheio — o PSE (e tudo o resto) volta a ter sempre uma hipótese real de chegar à cloud, em vez
+  de ficar bloqueado antes de sequer tentar.
+- `pullCloud()`: a mensagem final deixou de mostrar o texto técnico cru quando o erro é mesmo de
+  quota — passa a "⚠️ Armazenamento do telemóvel cheio — liberta espaço (ex: apaga fotos/vídeos
+  antigos) para a app voltar a guardar dados neste dispositivo. Os registos continuam a tentar
+  sincronizar com a cloud." (outros tipos de erro continuam a mostrar a mensagem técnica, como
+  antes — não quisemos esconder um erro diferente atrás desta mudança).
+
+SW bump para `sps-v261`. Testado: `node --check` ao ficheiro inteiro; harness isolado em Node
+(`test_quota_v261.js`, funções reais extraídas — `saveData`/`_enqueueSync`/`_dequeueSync`/
+`cloudUpsert`/`_CLOUD_TABLE_SCHEMA`) com `localStorage.setItem` simulado: (A) condições normais
+— pedido de rede sai 1x, nada rebenta; (B) quota excedida em todos os `setItem` — confirma que
+`cloudUpsert` continua a chegar à tentativa de rede real e que a execução de `submitPSE()`
+continua depois de `saveData()`, sem nenhuma exceção a escapar. Confirmado também, correndo o
+mesmo harness contra o código do sps-v260 (`git show d9aa8fb:index.html`), que a versão anterior
+falha exatamente nesses 3 pontos — prova de que o teste reproduz o bug relatado antes de ser
+corrigido. Suites de regressão do sps-v259/v260 (18 verificações) re-corridas sem alterações,
+continuam todas a passar.
+
+**Ainda por fazer:** não foi possível confirmar a partir daqui qual é a FONTE exata do volume
+que está a encher o armazenamento local em alguns dispositivos (ex.: se é só o crescimento
+normal da época — 1338+ PSE, dezenas de jogos com Gameday ao vivo, etc. — ou se há algo a
+acumular-se sem necessidade, como a fila `_syncQueue` a reter registos que nunca mais são
+confirmados). Isto já não bloqueia a sincronização (o fix acima garante isso), mas se o
+problema persistir nalgum telemóvel específico mesmo depois deste deploy, faz sentido
+investigar o tamanho real de `localStorage` nesse aparelho (ex.: `JSON.stringify(APP).length`
+na consola do telemóvel) e considerar reduzir o que a fila de pendentes guarda por registo
+(hoje guarda uma cópia completa da linha, incluindo tabelas pesadas como `games`). Pedir ao
+Roger para avisar as atletas afetadas esta noite para reabrirem a app (idealmente em wifi) assim
+que `sps-v261` chegar aos dispositivos, para o PSE de hoje ser reenviado — os dados ficaram em
+APP.pse em memória no momento da submissão, mas só sobrevivem a um recarregar da página se a
+cloud confirmar entretanto; se a página já tiver sido recarregada/fechada antes disso, o
+registo de hoje terá de ser submetido de novo.
