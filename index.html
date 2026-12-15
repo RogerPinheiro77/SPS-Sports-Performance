@@ -23020,7 +23020,27 @@ function submitPSE(){
   APP.pse.push(entry);
   if(_sync)cloudUpsert('pse_records',{...entry,athlete_id:entry.athleteId,session_type:entry.sessionType,club_id:_cid});
   _autoMarkAttendance(AID,td,'treino');
-  saveData();_psfVal=0;_psfDur='';_psfEventId=null;toast(`PSE registado! UA: ${ua}`);renderAtPSE();
+  saveData();_psfVal=0;_psfDur='';_psfEventId=null;renderAtPSE();
+  // sps-v262: pedido do Roger depois do incidente de quota (sps-v261) — um toast de 2,4s
+  // podia passar despercebido (ex: a atleta já desviou o olhar do telemóvel mesmo depois de
+  // tocar em Registar), sem nenhuma confirmação que fique à espera de ser vista. Modal
+  // (openMod, mesmo padrão já usado no resto da app) fica visível até a atleta tocar em OK —
+  // confirmação impossível de perder, com os valores exatos do registo que acabou de fazer.
+  _showPseConfirm(entry);
+}
+function _showPseConfirm(entry){
+  openMod('✅ PSE Registado',`
+  <div style="text-align:center;padding:4px 4px 8px">
+    <i class="ti ti-circle-check" style="font-size:56px;color:#4ade80;display:block;margin-bottom:14px" aria-hidden="true"></i>
+    <div style="font-size:16px;font-weight:800;margin-bottom:4px">Registado com sucesso!</div>
+    <div style="font-size:12px;color:var(--t2);margin-bottom:18px">${escHtml(entry.sessionType||'Sessão')} · ${fmtDate(entry.date)}</div>
+    <div class="card" style="text-align:left;padding:14px;margin-bottom:18px">
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span style="color:var(--t2);font-size:12px">Esforço (PSE)</span><strong>${entry.pse}/10</strong></div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span style="color:var(--t2);font-size:12px">Duração</span><strong>${entry.duration} min</strong></div>
+      <div style="display:flex;justify-content:space-between"><span style="color:var(--t2);font-size:12px">Carga (UA)</span><strong>${entry.ua}</strong></div>
+    </div>
+    <button class="btn btn-g" style="width:100%;padding:12px;font-size:14px" onclick="closeMod()">OK</button>
+  </div>`);
 }
 // ─── TREINO EXTRA ────────────────────────────────────────────────────────────
 // Registo autoiniciado pela atleta de treino feito por iniciativa própria fora do

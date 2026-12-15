@@ -7837,3 +7837,38 @@ que `sps-v261` chegar aos dispositivos, para o PSE de hoje ser reenviado — os 
 APP.pse em memória no momento da submissão, mas só sobrevivem a um recarregar da página se a
 cloud confirmar entretanto; se a página já tiver sido recarregada/fechada antes disso, o
 registo de hoje terá de ser submetido de novo.
+
+## sps-v262 (15/12/2026): confirmação visual permanente ao submeter PSE (modal, não só toast)
+
+Pedido do Roger logo a seguir ao fix do sps-v261: "cria uma solução para quando a atleta
+submete apareça mensagem de submetido" — depois do incidente da quota (onde o toast de
+sucesso simplesmente não aparecia), ficou claro que um toast de 2,4s (`toast()`) não é
+confirmação suficiente para uma ação importante como esta: se a atleta desviar o olhar do
+telemóvel mesmo depois de tocar em "Registar", ou se houver qualquer lentidão no re-render,
+nunca chega a ver confirmação nenhuma — mesmo quando o registo foi bem sucedido.
+
+**O que mudou, só em `submitPSE()`:**
+- Nova função `_showPseConfirm(entry)` — abre um modal (`openMod()`, mesmo padrão já usado em
+  todo o resto da app) com um ✓ grande, "Registado com sucesso!", o tipo de sessão + data, e um
+  resumo dos 3 valores do registo (PSE, Duração, UA). Fica visível até a atleta tocar em "OK"
+  (ou fora do modal) — ao contrário do toast, não desaparece sozinho.
+- `submitPSE()` deixou de chamar `toast('PSE registado!...')` no caminho de sucesso — chama
+  `_showPseConfirm(entry)` em vez disso, depois de `saveData()`/`renderAtPSE()` (a página por
+  trás do modal já atualiza para o estado "Já registado"/"Tudo registado", exatamente como
+  antes — só a confirmação em si deixou de ser um toast).
+- Os toasts de erro existentes (PSE não selecionado, duração em falta, sessão já registada)
+  **não foram tocados** — continuam a aparecer como toast normal, porque nesses casos o
+  formulário continua visível para a atleta corrigir, não faz sentido um modal a interromper.
+
+SW bump para `sps-v262`. Testado: `node --check` ao ficheiro inteiro; novo harness isolado em
+Node (`test_pse_confirm_v262.js`, `submitPSE`/`_showPseConfirm` extraídas do próprio ficheiro)
+— 11 verificações: modal abre exatamente 1x numa submissão normal, com os valores corretos de
+PSE/Duração/UA e sem nenhum toast de sucesso duplicado; duplicado (sessão já registada) não
+abre modal nenhum, continua só com o toast de erro de sempre; submissão inválida (sem PSE
+selecionado) não abre modal nem regista nada. Suites de regressão do sps-v259/v260/v261
+re-corridas sem alterações, continuam todas a passar. Verificação visual ao vivo não foi feita
+nesta sessão.
+
+**Ainda por fazer:** nada pendente para este pedido. Pedir ao Roger para confirmar visualmente
+na app da atleta, depois de `sps-v262` chegar aos dispositivos, que o modal aparece com os
+valores certos ao submeter o PSE.
