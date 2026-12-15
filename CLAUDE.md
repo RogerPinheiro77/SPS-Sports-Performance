@@ -7872,3 +7872,49 @@ nesta sessão.
 **Ainda por fazer:** nada pendente para este pedido. Pedir ao Roger para confirmar visualmente
 na app da atleta, depois de `sps-v262` chegar aos dispositivos, que o modal aparece com os
 valores certos ao submeter o PSE.
+
+## Incidente #5 (15/12/2026): `clubs.meta.scouting` (lista de atletas em Scouting) vazia — reposta por SQL direto, sem alteração de código
+
+O Roger reportou: "TINHA NO SCOUTING UMA LISTA DE ATLETAS, ESTA A APARECER VAZIA, VÊ O QUE SE
+PASSA?". Confirmado por SQL que `clubs.meta.scouting` era mesmo um array vazio em produção
+(`scouting_len:0`), não um bug de UI/role — o dado em si estava vazio.
+
+**Investigação cronológica, usando os backups diários do Roger
+(`backups/sps_backup_YYYY-MM-DD.json`, fora do git):** `scouting` tinha 18 entradas de forma
+estável em todos os backups desde pelo menos 25/08/2026 até 03/11/2026 (crescendo de 15 para
+18 ao longo desse período, à medida que atletas saíam do plantel ou eram adicionadas como
+alvos de observação). O próximo backup disponível, 09/11/2026 (não há backups entre 03/11 e
+09/11), já mostra `len 0` — e assim continua em todos os backups seguintes até hoje
+(14/11, 12/26, ..., 15/12), confirmando que a lista ficou vazia nalgum ponto entre 03/11 e
+09/11/2026 e nunca foi reparada, só agora notado pelo Roger mais de um mês depois.
+
+**Causa:** `scouting` é um dos campos que, apesar dos Incidentes #1-#4 acima (`games`/
+`trainings` já migrados para tabelas dedicadas), continua a viver dentro do blob
+`clubs.meta` — por isso continua vulnerável exatamente à mesma classe de bug: um dispositivo
+com `APP.scouting` desatualizado em memória (ex: array vazio, nunca puxou a lista antes de
+gravar) a fazer `saveData()`/`pushAppMeta()` sobrescreve o campo inteiro na cloud. Sem logs de
+aplicação deste período para apontar o dispositivo/ação exata — só se consegue confirmar a
+janela temporal (03-09/11/2026) e a causa estrutural, não o gesto preciso que disparou isto.
+
+**Reposição:** as 18 entradas do backup de 03/11/2026 (última cópia boa confirmada) repostas
+por SQL direto (`jsonb_set(meta,'{scouting}',...)`), mesmo padrão "Repor por SQL direto" já
+usado nos Incidentes #1-#4. Confirmado por `jsonb_array_length` depois do update: `18`.
+Conteúdo = maioritariamente atletas que saíram do plantel (histórico/registo), mais um
+pequeno grupo de alvos reais de observação (Margarida Barbosa, Érica Rodrigues, Joana Silva,
+Isa Silva, Inês Cruz, Ana Bessa, Letícia Costa, Bia Martins, Bárbara Afonso, Beatriz
+Monteiro, Lara Ferreira, Joana Lima — todas "Ex-Moreirense").
+
+**Risco de sobreposição ainda não excluído:** como este incidente só foi detetado 1+ mês
+depois, é possível que o Roger (ou outra pessoa) tenha tentado adicionar entradas novas ao
+Scouting nesse intervalo sem reparar que desapareciam a seguir — essas entradas, se existiram,
+não constam de nenhum backup e não há forma de as recuperar a partir daqui. Avisar o Roger
+disto ao reportar a reposição, e perguntar se faltar alguma entrada que ele se lembre de ter
+adicionado depois de inícios de Novembro.
+
+**Ainda por fazer (risco estrutural, não endereçado neste incidente — sem alteração de
+código):** `scouting` continua no blob `meta`, junto de `evaluations`/`convocatorias`/
+`microcycles`/`sessions` — o mesmo risco pode voltar a acontecer com qualquer um destes
+campos. A correção definitiva (mesma já aplicada a `games`/`trainings`: tabela dedicada
+própria, upsert por linha) não foi pedida nem feita agora — só a reposição de dados. Fica
+registada como candidata, a confirmar com o Roger antes de avançar, tal como os incidentes
+anteriores.
