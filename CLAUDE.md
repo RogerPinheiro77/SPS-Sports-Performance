@@ -8040,3 +8040,124 @@ Scouting) re-corridas sem alterações, continuam todas a passar.
 **Ainda por fazer:** nada pendente para `convocatorias` em si. Seguem-se, ainda hoje,
 `evaluations`/`evalPeriods`/`evalResponses` e `microcycles`/`macrocycles`/`mcTemplates`/
 `sessions`.
+
+## Incidente #6 (15/12/2026): o mesmo evento do Incidente #5 também apagou `evalPeriods`/
+## `evalResponses`/`microcycles`/`macrocycles`/`sessions` — descoberto só agora, ao migrar
+## `evaluations`/`evalPeriods`/`evalResponses` para tabela dedicada
+
+Ao investigar o próximo campo da lista do Incidente #5 (`evalPeriods`/`evalResponses`, antes
+de migrar para tabela dedicada — mesmo pedido do Roger, "resolve isso de vez, e aproveita para
+resolver outras situações do género"), a tabela já criada apareceu **vazia em produção**
+(`eval_periods` e `eval_responses`, 0 linhas) apesar de existir código extenso à volta desta
+funcionalidade (Avaliações — autoavaliação da atleta + avaliação técnica do staff). Isto não
+tinha sido reportado pelo Roger desta vez — foi encontrado de passagem, a verificar o estado
+antes de migrar.
+
+**Investigação cronológica, mesmos backups diários usados no Incidente #5:** comparando o
+comprimento de cada campo do blob entre os backups de 03/11/2026 e 09/11/2026 (a mesma janela
+em que `scouting` passou de 18 para 0), confirmou-se que o **mesmo evento** apagou, ao mesmo
+tempo:
+- `evalPeriods`: 1 → 0
+- `evalResponses`: 28 → 0
+- `microcycles`: 6 → 0
+- `macrocycles`: 2 → 0
+- `sessions`: 16 → 0
+
+Dois campos do mesmo blob, pelo contrário, sobreviveram intactos a este evento:
+`convocatorias` (15→16→19, sempre a crescer) e `mcTemplates` (len 1, sem alteração).
+`convocatorias` sobreviveu porque já tinha proteção bespoke própria (`_mergeConvocatorias`,
+fusão campo-a-campo em vez de deixar um dispositivo desatualizado substituir o array inteiro —
+ver sps-v263 acima); `mcTemplates` não tinha nenhuma proteção especial, sobreviveu
+provavelmente só por coincidência (o dispositivo desatualizado que disparou a escrita por cima
+já tinha, por acaso, a mesma cópia em memória).
+
+**Confirma e alarga o diagnóstico do Incidente #5:** não foi um evento isolado do Scouting — foi
+um único dispositivo desatualizado a gravar o blob `meta` inteiro de uma vez, entre 03/11 e
+09/11/2026, apagando de um só golpe todos os campos do blob que não tinham proteção própria
+contra isto. `games`/`trainings` já tinham saído do blob antes desta janela (Incidentes #2/#3,
+15/09/2026) e por isso não foram afetados.
+
+**Recuperação (dados do backup de 03/11/2026, última cópia boa confirmada):**
+- `eval_periods`: 1 registo recuperado e inserido diretamente por SQL na tabela nova (ver
+  sps-v264, abaixo) — "1ª Autoavaliação — Início de Época 2026/27" (11/08 a 31/08/2026).
+- `eval_responses`: 28 registos recuperados e inseridos diretamente por SQL na tabela nova
+  (ver sps-v264, abaixo) — autoavaliações e avaliações técnicas de Agosto/Setembro 2026.
+- `microcycles`/`macrocycles`/`sessions`: **ainda por recuperar e por migrar** — fica para a
+  próxima sessão (mesmo padrão: repor a partir do backup de 03/11/2026 antes ou durante a
+  migração para tabela dedicada, já que a cloud está atualmente vazia nestes 3 campos
+  também).
+
+**Risco de sobreposição, mesmo aviso do Incidente #5:** como isto só foi detetado agora
+(15/12/2026), é possível que tenham sido criados Microciclos/Macrociclos/Sessões/Períodos de
+Avaliação novos no intervalo 09/11-15/12/2026 sem ninguém reparar que desapareciam a seguir —
+esses, se existiram, não constam de nenhum backup e não há forma de os recuperar a partir
+daqui. **Por reportar ao Roger** (ele só perguntou originalmente pelo Scouting — ainda não sabe
+que o mesmo evento afetou estes outros 3-5 campos) — avisar e perguntar se falta algum
+Microciclo/Macrociclo/Sessão/Avaliação que se lembre de ter criado depois de início de
+Novembro.
+
+## sps-v264 (15/12/2026): `evaluations`/`evalPeriods`/`evalResponses` saem do blob `meta`
+## (correção estrutural do Incidente #6) + limpeza do campo morto `evaluations`
+
+Mesmo pedido do Roger do Incidente #5 ("resolve isso de vez, e aproveita para resolver outras
+situações do género") — terceira parte da mesma correção estrutural, depois de `scouting`
+(sps-v263) e `convocatorias` (sps-v263, continuação).
+
+**Achado extra, antes de migrar:** `APP.evaluations` (campo distinto de `evalPeriods`/
+`evalResponses`, sempre existiu a par deles no blob) nunca teve, em toda a app, nenhum ponto de
+escrita — confirmado por grep exaustivo a todas as referências (`m.evaluations`, só lido do
+blob e devolvido ao próprio blob, nunca populado por nenhuma função). Decisão: em vez de lhe
+dar uma tabela dedicada (que precisaria de proteger dados que nunca existiram), `evaluations`
+foi simplesmente removido do payload de push/pull — limpeza de código morto, sem risco de
+perda de dados associado (sempre foi `[]`).
+
+**Dados recuperados antes da migração (ver Incidente #6, acima):** `eval_periods` (1 registo) e
+`eval_responses` (28 registos) inseridos por SQL direto na Supabase a partir do backup de
+03/11/2026 — a cloud estava vazia em ambos os campos antes desta reposição.
+
+**O que foi feito, mesmo padrão exato de `scouting`/`convocatorias`:**
+- Tabelas novas `public.eval_periods` (RLS `anon_all`) e `public.eval_responses` (RLS
+  `anon_all`) — uma linha por período de avaliação, uma linha por resposta (autoavaliação ou
+  avaliação técnica) de uma atleta num período.
+- `pullCloud()`: duas novas entradas no array `pulls`; deixou de ler `m.evaluations`/
+  `m.evalPeriods`/`m.evalResponses` do blob. Os campos jsonb de `eval_responses`
+  (`fisico`/`mental`/`ratios`/`tatOfens`/etc.) mapeiam com `||[]`/`||{}` — ao contrário de
+  `games`, nada nesta funcionalidade distingue "nunca avaliado" de "avaliado com valores
+  vazios", por isso não há risco de inicializações puladas por um objeto vazio truthy (o
+  cuidado documentado no Incidente #3 para `games` não se aplica aqui).
+- `pushAppMeta()`: `evaluations`/`evalPeriods`/`evalResponses` removidos do objeto `meta`
+  construído e do `_localSnap` da fusão de staleness.
+- `_CLOUD_TABLE_SCHEMA`: novas entradas `eval_periods` (7 colunas) e `eval_responses` (19
+  colunas).
+- **Pontos de escrita:**
+  - `saveEvalResponse()` — deixou de forçar um `pushAppMeta()` completo logo a seguir a cada
+    submissão (o único sítio da app a fazer isto, desde que `evalResponses` vivia no blob
+    partilhado e uma atleta submeter a autoavaliação não podia esperar pelo próximo sync
+    automático); passou a `cloudUpsert('eval_responses',resp)`, mesmo padrão fire-and-forget
+    de `saveScout`/`saveConvocatoria` (uma falha de rede já é avisada pelo próprio
+    `cloudUpsert` via `_warnSyncFailure`).
+  - `createEvalPeriod()`/`togglePeriod()` — ganharam `cloudUpsert('eval_periods',...)`.
+  - `deletePeriod()` — passou a `async`, já não precisa de `_markDeleted` (mesmo motivo de
+    `deleteScout`/`deleteConv`), apaga diretamente na cloud tanto o período como todas as
+    respostas ligadas a ele (`eval_responses.delete().in('id',[...])`).
+- `forceSyncAll()`: ganhou `upsertAll('eval_periods',...)` e `upsertAll('eval_responses',...)`.
+
+SW bump para `sps-v264`. Testado: `node --check` ao ficheiro inteiro; novo harness em Node
+(`test_evaluations_v263.js`) — 55 verificações: o mapeamento de
+`_CLOUD_TABLE_SCHEMA.eval_periods`/`eval_responses` (incluindo os defaults `||[]`/`||{}` dos
+campos jsonb no pull), `saveEvalResponse` a chamar `cloudUpsert` em vez do antigo
+`pushAppMeta()` forçado, `createEvalPeriod`/`togglePeriod` a chamar `cloudUpsert`,
+`deletePeriod` assíncrono sem `_markDeleted` e com os 2 deletes diretos corretos (período +
+só as respostas desse período, não as de outros), e confirmação de que `evaluations` deixou de
+aparecer em qualquer lado do payload de push/pull/estado inicial. Suites de regressão
+pré-existentes (sps-v259 a v263, scouting, convocatorias) re-corridas sem alterações, continuam
+todas a passar.
+
+**Ainda por fazer:** `microcycles`/`macrocycles`/`mcTemplates`/`sessions` continuam no blob
+`meta` — última parte pendente do pedido "resolve isso de vez" do Roger. Como confirmado no
+Incidente #6, `microcycles`/`macrocycles`/`sessions` (não `mcTemplates`, que sobreviveu) também
+foram apagados no mesmo evento e precisam de recuperação a partir do backup de 03/11/2026 antes
+ou durante essa migração — não é só uma migração "a seco" dos dados atuais da cloud, como foi
+`convocatorias`. **Por reportar ao Roger** o alcance alargado do incidente (ver Incidente #6
+acima) assim que esta sessão de trabalho permitir uma pausa natural para comunicar — ele só
+perguntou originalmente pelo Scouting.

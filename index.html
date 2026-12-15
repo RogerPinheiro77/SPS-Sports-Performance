@@ -662,7 +662,8 @@ let _supa=null,_cid=null,_sync=false;
 // antes de gravar por cima (ver feedback_sps_full_meta_blob_overwrite_risk).
 let _metaSyncAt=null;
 // Ids apagados localmente desde a última sincronização, por coleção do meta blob
-// (trainings, games, evalPeriods, evalResponses, convocatorias, scouting, sessions).
+// (microcycles, macrocycles, sessions — os restantes campos já saíram do blob:
+// trainings/games/scouting/convocatorias/evalPeriods/evalResponses, ver CLAUDE.md).
 // Usado pelo merge de staleness em pushAppMeta(): sem isto, um item apagado
 // localmente mas ainda presente na cópia antiga vinda da cloud era "ressuscitado"
 // pelo merge, porque a lógica só sabia comparar por id presente/ausente — não
@@ -701,7 +702,7 @@ function defApp(){
     config:{clubName:'Sport Performance',season:'2025/26',color:'#1d6f3b',logo:'⚽',clubLogo:'',homeGround:'',pinTec:'',pinFis:'',pinNut:'',wellnessStart:'07:00',wellnessEnd:'11:00',pseDelay:0,fisioResponsavelId:null,nutriResponsavelId:null,naGuidelines:null,hydrationGuidelines:null,playbookSubmomentos:null,playbookMomentos:null,physicalTestBands:null},
     teams:[{id:'T1',name:'Equipa Principal',type:'principal',cat:'Sénior Feminino'}],
     athletes:[],schedule:[],microcycles:[],sessions:[],macrocycles:[],attendance:[],
-    exercises:defEx(),games:[],trainings:[],scouting:[],evalPeriods:[],evalResponses:[],evaluations:[],
+    exercises:defEx(),games:[],trainings:[],scouting:[],evalPeriods:[],evalResponses:[],
     convocatorias:[],trainingPlans:[],wellness:[],pse:[],
     injuries:[],treatments:[],nutritionAssessments:[],nutritionPlans:[],nutritionAppointments:[],fisioAppointments:[],
     nutritionGameDayPlan:null,hydrationRecords:[],
@@ -12419,12 +12420,15 @@ function saveEvalResponse(){
   if(idx>=0)APP.evalResponses[idx]=resp;
   else APP.evalResponses.push(resp);
   saveData();
-  // Force push to cloud immediately after eval submission
-  if(_supa&&_cid){
-    pushAppMeta().then(()=>toast('Avaliação guardada e enviada para a cloud ✓')).catch(()=>toast('Avaliação guardada localmente ✓'));
-  } else {
-    toast('Avaliação guardada ✓');
-  }
+  // Tabela dedicada (ver CLAUDE.md, incidente #6, 15/12/2026) — upsert direto na cloud,
+  // mesmo padrão de saveScout/saveConvocatoria (fire-and-forget; uma falha de rede é
+  // avisada pelo próprio cloudUpsert via _warnSyncFailure, não precisa de try/catch aqui).
+  // Antes disto, este era o único sítio da app a forçar um pushAppMeta() imediato logo a
+  // seguir a um saveData() normal — porque 'evalResponses' vivia no blob partilhado e uma
+  // atleta submeter a autoavaliação não podia esperar pelo próximo sync automático. Upsert
+  // por linha já resolve isso sem precisar de forçar o push do blob inteiro.
+  cloudUpsert('eval_responses',resp);
+  toast('Avaliação guardada ✓');
   window._evalDraft=null;
   const _wasAuto=resp.type==='auto';
   _evalType=null;
@@ -12439,23 +12443,32 @@ function createEvalPeriod(){
   if(!title||!openDate||!closeDate)return toast('Preenche todos os campos','err');
   if(closeDate<openDate)return toast('Data de fecho deve ser posterior à abertura','err');
   if(!APP.evalPeriods)APP.evalPeriods=[];
-  APP.evalPeriods.push({id:uid(),title,openDate,closeDate,teamId:_evalTeam,status:'open',createdAt:today()});
-  saveData();toast('Período criado ✓');renderAvaliacoes();
+  const p={id:uid(),title,openDate,closeDate,teamId:_evalTeam,status:'open',createdAt:today()};
+  APP.evalPeriods.push(p);
+  saveData();cloudUpsert('eval_periods',p);toast('Período criado ✓');renderAvaliacoes();
 }
 
 function togglePeriod(id){
   const p=APP.evalPeriods.find(p=>p.id===id);if(!p)return;
   p.status=p.status==='open'?'closed':'open';
-  saveData();toast(p.status==='open'?'Período reaberto':'Período fechado');renderAvaliacoes();
+  saveData();cloudUpsert('eval_periods',p);toast(p.status==='open'?'Período reaberto':'Período fechado');renderAvaliacoes();
 }
 
-function deletePeriod(id){
+async function deletePeriod(id){
   if(!confirm('Apagar período e todas as avaliações associadas?'))return;
-  _markDeleted('evalPeriods',id);
-  _markDeleted('evalResponses',(APP.evalResponses||[]).filter(r=>r.periodId===id).map(r=>r.id));
+  // Tabela dedicada (ver CLAUDE.md, incidente #6, 15/12/2026) — eliminação direta na
+  // cloud, mesmo padrão de deleteScout/deleteConv. Já não precisa de _markDeleted:
+  // 'evalPeriods'/'evalResponses' saíram do merge de staleness em pushAppMeta (não estão
+  // no _localSnap).
+  const respIds=(APP.evalResponses||[]).filter(r=>r.periodId===id).map(r=>r.id);
   APP.evalPeriods=APP.evalPeriods.filter(p=>p.id!==id);
   APP.evalResponses=(APP.evalResponses||[]).filter(r=>r.periodId!==id);
-  saveData();toast('Período apagado');renderAvaliacoes();
+  saveData();
+  if(_sync&&_supa){
+    try{await _supa.from('eval_periods').delete().eq('id',id);}catch(err){_warnSyncFailure('eval_periods (apagar)',err);}
+    if(respIds.length){try{await _supa.from('eval_responses').delete().in('id',respIds);}catch(err){_warnSyncFailure('eval_responses (apagar)',err);}}
+  }
+  toast('Período apagado');renderAvaliacoes();
 }
 
 function _generateNarrativeAnalysis(auto, tec){
@@ -24410,6 +24423,8 @@ async function forceSyncAll(){
     await upsertAll('trainings',APP.trainings);
     await upsertAll('scouting',APP.scouting);
     await upsertAll('convocatorias',APP.convocatorias);
+    await upsertAll('eval_periods',APP.evalPeriods);
+    await upsertAll('eval_responses',APP.evalResponses);
     await pushAppMeta();
     toast('✅ Sincronização completa!');
   }catch(e){console.error(e);toast('Erro na sincronização: '+e.message,'err');}
@@ -24654,6 +24669,23 @@ async function pullCloud(){
         palestraPreAquecimentoHora:r.palestra_pre_aquecimento_hora,
         athletes:r.athletes||[],lineup:r.lineup||[],subs:r.subs||[],bancada:r.bancada||[],
         seenBy:r.seen_by||[],rsvp:r.rsvp||{},djChecks:r.dj_checks||{}})))],
+      // Períodos de Avaliação: tabela dedicada própria desde 15/12/2026 (ver CLAUDE.md,
+      // incidente #5/#6 — evalPeriods/evalResponses foram apagados em silêncio no mesmo
+      // evento que esvaziou o scouting, só descoberto ao investigar esta migração).
+      // Upsert linha a linha, imune ao overwrite do blob `meta` inteiro.
+      ['eval_periods','eval_periods',(d)=>APP.evalPeriods=_applyPendingSyncGuard('evalPeriods',d.map(r=>({...r,
+        teamId:r.team_id,openDate:r.open_date,closeDate:r.close_date,createdAt:r.created_at})))],
+      // Respostas de Avaliação: tabela dedicada própria, mesmo padrão/data. Os campos
+      // jsonb mapeiam com `||{}`/`||[]` (ao contrário de 'games') porque, ao contrário de
+      // liveSession/etc., nada nesta app distingue "nunca avaliado" de "avaliado com
+      // valores vazios" para fisico/mental/ratios/tatOfens/etc. — são sempre tratados como
+      // arrays/objetos a preencher, nunca por "if(!resp.fisico)" para decidir inicializar.
+      ['eval_responses','eval_responses',(d)=>APP.evalResponses=_applyPendingSyncGuard('evalResponses',d.map(r=>({...r,
+        periodId:r.period_id,athleteId:r.athlete_id,
+        fisico:r.fisico||[],mental:r.mental||[],ratios:r.ratios||{},
+        tatOfens:r.tat_ofens||[],tecOfens:r.tec_ofens||[],tatDefens:r.tat_defens||[],tecDefens:r.tec_defens||[],
+        pontosFortes:r.pontos_fortes,pontosFracos:r.pontos_fracos,
+        avaliacaoGeral:r.avaliacao_geral,metasObjetivos:r.metas_objetivos,areasAprimoramento:r.areas_aprimoramento})))],
       // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
       // mesmo padrão de trainings/athletes). IMPORTANTE: os campos jsonb (liveSession,
       // playerPositions, etc.) mapeiam para `undefined` quando a coluna vem null/ausente
@@ -24766,9 +24798,15 @@ async function pullCloud(){
       // enviar 'games' no payload do blob — este campo só continua a aparecer em
       // clubs já sincronizados antes desta migração, como resíduo morto que nunca
       // mais é escrito nem lido. Ver CLAUDE.md, incidente #3.
-      if(m.evaluations)APP.evaluations=m.evaluations;
-      if(m.evalPeriods)APP.evalPeriods=m.evalPeriods;
-      if(m.evalResponses){APP.evalResponses=m.evalResponses;console.log('[pullCloud] evalResponses=',m.evalResponses.length);}
+      // NOTA: evalPeriods/evalResponses NÃO são lidos daqui de propósito (15/12/2026) —
+      // têm tabela dedicada própria (ver array `pulls` acima), mesmo padrão de
+      // 'scouting'/'trainings'. Ver CLAUDE.md, incidente #6 — foram apagados em silêncio
+      // no mesmo evento do incidente #5 (scouting), só descoberto ao investigar esta
+      // migração. pushAppMeta() deixou de enviar estes campos no payload do blob.
+      // NOTA: 'evaluations' (campo distinto de evalPeriods/evalResponses) foi removido do
+      // blob por completo (15/12/2026) — confirmado por grep exaustivo que nunca teve
+      // nenhum ponto de escrita em toda a app (sempre []); não é uma migração, é limpeza
+      // de código morto, sem risco de perda de dados associado.
       // NOTA: trainings NÃO é lido daqui de propósito (15/09/2026) — tem tabela
       // dedicada própria (ver array `pulls` acima), mesmo padrão de 'users'
       // (feedback_sps_full_meta_blob_overwrite_risk). pushAppMeta() deixou de enviar
@@ -24876,14 +24914,14 @@ async function pushAppMeta(_pushRetry){
         // push nunca se perde, e o que outras sessões acrescentaram entretanto também não. Ver
         // memória feedback_sps_meta_staleness_guard / feedback_sps_meta_local_change_lost_on_merge.
         const _localSnap={
-          evaluations:APP.evaluations||[], evalPeriods:APP.evalPeriods||[],
-          evalResponses:APP.evalResponses||[],
           microcycles:APP.microcycles||[], sessions:APP.sessions||[],
           macrocycles:APP.macrocycles||[], mcTemplates:APP.mcTemplates||[]
           // exercises/gymSheets removidos daqui (01/09/2026), trainings removido daqui
-          // (15/09/2026), games removido daqui (15/09/2026), scouting e convocatorias
-          // removidos daqui (15/12/2026, incidentes #5/estrutural) — já não fazem parte
-          // do meta blob, têm tabelas dedicadas com o seu próprio cloudUpsert por linha.
+          // (15/09/2026), games removido daqui (15/09/2026), scouting, convocatorias,
+          // evalPeriods e evalResponses removidos daqui (15/12/2026, incidentes #5/#6) —
+          // já não fazem parte do meta blob, têm tabelas dedicadas com o seu próprio
+          // cloudUpsert por linha. 'evaluations' removido por ser código morto (nunca
+          // escrito em lado nenhum) — nem é tabela dedicada nem faz falta no snapshot.
           // 'games' em particular tinha aqui uma fusão por riqueza própria
           // (_gdMergeGamesForPush) e 'convocatorias' uma fusão campo-a-campo própria
           // (_mergeConvocatorias) só necessárias porque os arrays inteiros viviam num
@@ -24908,7 +24946,7 @@ async function pushAppMeta(_pushRetry){
         console.warn('[pushAppMeta] staleness persistente mesmo após fusão — a gravar mesmo assim para não bloquear o utilizador');
       }
     }catch(e){console.warn('[pushAppMeta] staleness check falhou, a prosseguir mesmo assim',e);}
-    console.log('[pushAppMeta] pushing for club_id=',_cid,'evalResponses=',((APP.evalResponses||[]).length));
+    console.log('[pushAppMeta] pushing for club_id=',_cid);
     const {data:_curRow}=await _supa.from('clubs').select('meta').eq('id',_cid).maybeSingle();
     const _cloudMeta=(_curRow&&_curRow.meta)||{};
     // NOTA (2026-08-18): 'users' deixou de fazer parte deste blob — tem tabela própria
@@ -24920,9 +24958,10 @@ async function pushAppMeta(_pushRetry){
     const meta={
       config:APP.config||{},
       teams:APP.teams||[],
-      evaluations:APP.evaluations||[],
-      evalPeriods:APP.evalPeriods||[],
-      evalResponses:APP.evalResponses||[],
+      // 'evaluations' (código morto, nunca escrito em lado nenhum) e 'evalPeriods'/
+      // 'evalResponses' deixaram de fazer parte deste blob a partir de 15/12/2026 — os
+      // dois últimos têm tabela dedicada própria (ver array `pulls` em pullCloud e
+      // CLAUDE.md, incidente #6), mesmo padrão de 'scouting'/'convocatorias'.
       // 'trainings' deixou de fazer parte deste blob a partir de 15/09/2026 — tem
       // tabela dedicada própria ('trainings', upsert linha a linha via cloudUpsert
       // em cada ponto de gravação da Unidade de Treino), mesmo padrão de 'users'
@@ -25131,6 +25170,18 @@ const _CLOUD_TABLE_SCHEMA={
       concentracaoLocal:'concentracao_local',concentracaoHora:'concentracao_hora',refeicaoAntes:'refeicao_antes',refeicaoApos:'refeicao_apos',
       palestraPreJogoHora:'palestra_pre_jogo_hora',palestraPreJogoLocal:'palestra_pre_jogo_local',
       palestraPreAquecimentoHora:'palestra_pre_aquecimento_hora',seenBy:'seen_by',djChecks:'dj_checks'}},
+  // Períodos de Avaliação: tabela dedicada própria desde 15/12/2026 (ver CLAUDE.md,
+  // incidentes #5/#6 — mesmo padrão de scouting/convocatorias). Uma linha por período.
+  eval_periods:{cols:['id','title','status','team_id','open_date','close_date','created_at'],
+    rename:{teamId:'team_id',openDate:'open_date',closeDate:'close_date',createdAt:'created_at'}},
+  // Respostas de Avaliação: tabela dedicada própria, mesmo padrão/data. Uma linha por
+  // avaliação (auto ou técnica) de uma atleta num período.
+  eval_responses:{cols:['id','period_id','athlete_id','date','type','notas','fisico','mental','ratios',
+    'tat_ofens','tec_ofens','tat_defens','tec_defens','pontos_fortes','pontos_fracos','classificacao',
+    'avaliacao_geral','metas_objetivos','areas_aprimoramento'],
+    rename:{periodId:'period_id',athleteId:'athlete_id',tatOfens:'tat_ofens',tecOfens:'tec_ofens',
+      tatDefens:'tat_defens',tecDefens:'tec_defens',pontosFortes:'pontos_fortes',pontosFracos:'pontos_fracos',
+      avaliacaoGeral:'avaliacao_geral',metasObjetivos:'metas_objetivos',areasAprimoramento:'areas_aprimoramento'}},
   // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
   // mesmo padrão de trainings/athletes/schedule_events). Uma linha por Jogo, upsert
   // por id disparado a partir de saveData() sempre que há um jogo "em vista"
