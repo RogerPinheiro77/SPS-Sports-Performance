@@ -8153,11 +8153,97 @@ aparecer em qualquer lado do payload de push/pull/estado inicial. Suites de regr
 pré-existentes (sps-v259 a v263, scouting, convocatorias) re-corridas sem alterações, continuam
 todas a passar.
 
-**Ainda por fazer:** `microcycles`/`macrocycles`/`mcTemplates`/`sessions` continuam no blob
-`meta` — última parte pendente do pedido "resolve isso de vez" do Roger. Como confirmado no
-Incidente #6, `microcycles`/`macrocycles`/`sessions` (não `mcTemplates`, que sobreviveu) também
-foram apagados no mesmo evento e precisam de recuperação a partir do backup de 03/11/2026 antes
-ou durante essa migração — não é só uma migração "a seco" dos dados atuais da cloud, como foi
-`convocatorias`. **Por reportar ao Roger** o alcance alargado do incidente (ver Incidente #6
-acima) assim que esta sessão de trabalho permitir uma pausa natural para comunicar — ele só
-perguntou originalmente pelo Scouting.
+**Ainda por fazer (nesta altura):** `microcycles`/`macrocycles`/`mcTemplates`/`sessions`
+continuavam no blob `meta` — última parte pendente do pedido "resolve isso de vez" do Roger.
+Feito a seguir, ainda no mesmo dia — ver `sps-v265` abaixo.
+
+## sps-v265 (15/12/2026): `microcycles`/`macrocycles`/`mcTemplates` saem do blob `meta`
+## (correção estrutural do Incidente #6, parte final) + recuperação de dados + limpeza do
+## campo morto `sessions`
+
+Quarta e última parte da correção estrutural pedida pelo Roger ("resolve isso de vez, e
+aproveita para resolver outras situações do género") — fecha a lista de campos do blob
+`clubs.meta` identificados nos Incidentes #1-#6: depois de `games`/`trainings` (15/09),
+`scouting`/`convocatorias` (sps-v263) e `evaluations`/`evalPeriods`/`evalResponses` (sps-v264),
+seguem-se agora `microcycles`/`macrocycles`/`mcTemplates`. Não sobra nenhum campo de dados no
+blob `meta` além de `config`/`teams`/`schedule` (este último já é só um backup legado, não lido
+— ver nota em `pullCloud()`).
+
+**Achado extra, antes de migrar:** `APP.sessions` (campo distinto de `microcycles`, também
+vivia no blob) é código morto desde 02/09/2026 — a grelha semanal de Microciclos foi reescrita
+nessa data para ler `APP.schedule` diretamente (ver comentário já existente no topo da secção
+"MICROCICLOS / MACROCICLOS" no código, de antes desta sessão), e desde então nada em toda a app
+volta a ler ou escrever `APP.sessions`. Mesmo tratamento do `evaluations` no `sps-v264`: saiu do
+blob por completo, sem tabela dedicada — não há ecrã nenhum que volte a mostrar os dados
+recuperados, por isso as 16 entradas do backup de 03/11/2026 não foram inseridas em lado
+nenhum (ficam só documentadas aqui, caso um dia volte a fazer sentido reativar esta grelha).
+
+**Dados recuperados antes da migração (ver Incidente #6, acima):** `microcycles` (6 registos) e
+`macrocycles` (2 registos) inseridos por SQL direto na Supabase a partir do backup de
+03/11/2026 — a cloud estava vazia em ambos antes desta reposição (confirmado por SQL:
+`n_microcycles:0, n_macrocycles:0, n_mctemplates:1` antes de repor). `mcTemplates` **não**
+precisou de recuperação — sobreviveu ao evento do Incidente #6 (1 registo, intacto) — foi só
+migrado a partir do estado atual da cloud, mesmo processo "a seco" já usado para
+`convocatorias`.
+
+**Bug apanhado e corrigido de passagem, nesta mesma sessão de migração:** ao escrever o teste
+desta parte, reparou-se que as duas entradas do `pulls` de `eval_periods`/`eval_responses`
+(sps-v264, acima) chamavam `_applyPendingSyncGuard('evalPeriods',...)`/
+`_applyPendingSyncGuard('evalResponses',...)` — o nome do campo em `APP` (camelCase), não o
+nome real da tabela na Supabase (`eval_periods`/`eval_responses`, snake_case) que
+`_enqueueSync()` dentro de `cloudUpsert()` regista como `q.table`. Isto desativava
+silenciosamente a proteção de "pendentes a aguardar sincronização" especificamente para estas
+duas tabelas (`_applyPendingSyncGuard` filtra por `q.table===table` — com o nome errado, nunca
+encontrava nada para proteger): um registo acabado de gravar localmente podia, em teoria, ser
+substituído por uma cópia mais antiga vinda de um `pullCloud()` concorrente antes de a
+gravação chegar à cloud (mesma classe de bug documentada no sps-v261, "Erro sync: quota
+excedida"). Corrigido para `_applyPendingSyncGuard('eval_periods',...)`/
+`_applyPendingSyncGuard('eval_responses',...)`; as novas entradas desta parte
+(`microcycles`/`macrocycles`/`mc_templates`) já nasceram corretas, verificadas pelo mesmo teste
+que apanhou o erro nas anteriores.
+
+**O que foi feito, mesmo padrão exato de `scouting`/`convocatorias`/`evalPeriods`:**
+- Tabelas novas `public.microcycles`, `public.macrocycles` e `public.mc_templates` (RLS
+  `anon_all`) — uma linha por microciclo (semana+equipa), uma linha por fase da época, uma
+  linha por molde de semana (1 por equipa).
+- `pullCloud()`: três novas entradas no array `pulls`; deixou de ler `m.microcycles`/
+  `m.macrocycles`/`m.mcTemplates`/`m.sessions` do blob.
+- `pushAppMeta()`: os 4 campos removidos do objeto `meta` construído. O `_localSnap`/merge de
+  staleness **deixou de ter qualquer campo para proteger** (era o último grupo que ainda lá
+  estava) — removido por completo, já não há nada nesta função a precisar de um snapshot local
+  para fundir de volta depois de um `pullCloud()` forçado por staleness.
+- `_CLOUD_TABLE_SCHEMA`: novas entradas `microcycles` (6 colunas), `macrocycles` (7 colunas) e
+  `mc_templates` (4 colunas).
+- **Pontos de escrita:**
+  - As 8 funções que mutam o microciclo da semana em edição (`_mcSetDayType`,
+    `_mcActivateCustomDay`, `_mcSetDayCustomLabel`, `_mcSetDayCustomText`, `_mcResetDayType`,
+    `_mcSaveDayContent`, `_mcClearDayContentOverride`, `saveMcConfig`) ganharam
+    `cloudUpsert('microcycles',mc)` logo a seguir ao `saveData()` já existente em cada uma —
+    poucos pontos de escrita (ao contrário de `games`), por isso não se justificou um hook
+    central em `saveData()` como o do Incidente #3; mesmo critério de "convocatórias
+    manuais"/`scouting`.
+  - `_saveMacro()` ganhou `cloudUpsert('macrocycles',...)`; `_deleteMacro()` passou a `async`,
+    já não precisa de `_markDeleted`, apaga diretamente na cloud.
+  - `_mcGetTemplate()` (cria o molde por omissão na 1ª visita, ou migra um molde antigo) e
+    `_mcSaveTpl()` (edição manual) ganharam `cloudUpsert('mc_templates',...)`.
+- `forceSyncAll()`: ganhou `upsertAll('microcycles',...)`, `upsertAll('macrocycles',...)` e
+  `upsertAll('mc_templates',...)`.
+
+SW bump para `sps-v265`. Testado: `node --check` ao ficheiro inteiro; novo harness em Node
+(`test_microciclos_v264.js`) — 68 verificações: o mapeamento das 3 novas entradas de
+`_CLOUD_TABLE_SCHEMA` (incluindo confirmação de que `sessions`/`evaluations` já não existem no
+schema), uma verificação dedicada de que `_applyPendingSyncGuard` usa sempre o nome real da
+tabela (não o campo camelCase) nas 5 tabelas mais recentes — o teste que apanhou o bug do
+parágrafo acima —, as 8 funções de microciclo a chamar `cloudUpsert` (+ 1 teste de ponta a
+ponta), `_saveMacro`/`_deleteMacro` de ponta a ponta (criar, editar, apagar — incluindo o
+delete direto na cloud), `_mcGetTemplate`/`_mcSaveTpl` a chamar `cloudUpsert`, e confirmação de
+que `sessions`/`microcycles`/`macrocycles`/`mcTemplates` desapareceram do payload de push/pull/
+estado inicial e que o `_localSnap` de staleness foi removido. Suites de regressão
+pré-existentes (sps-v259 a v264, scouting, convocatorias, evaluations) re-corridas sem
+alterações, continuam todas a passar.
+
+**Ainda por fazer:** nada pendente de código — fica concluído o pedido "resolve isso de vez, e
+aproveita para resolver outras situações do género". Pendente só de reportar/confirmar com o
+Roger: o alcance alargado do Incidente #6 (já comunicado em chat) e perguntar-lhe se se lembra
+de ter criado algum Microciclo/Macrociclo/Sessão/Avaliação entre 09/11 e 15/12/2026 que possa
+ter desaparecido sem recuperação possível a partir daqui.

@@ -701,7 +701,7 @@ function defApp(){
   return{
     config:{clubName:'Sport Performance',season:'2025/26',color:'#1d6f3b',logo:'⚽',clubLogo:'',homeGround:'',pinTec:'',pinFis:'',pinNut:'',wellnessStart:'07:00',wellnessEnd:'11:00',pseDelay:0,fisioResponsavelId:null,nutriResponsavelId:null,naGuidelines:null,hydrationGuidelines:null,playbookSubmomentos:null,playbookMomentos:null,physicalTestBands:null},
     teams:[{id:'T1',name:'Equipa Principal',type:'principal',cat:'Sénior Feminino'}],
-    athletes:[],schedule:[],microcycles:[],sessions:[],macrocycles:[],attendance:[],
+    athletes:[],schedule:[],microcycles:[],macrocycles:[],attendance:[],
     exercises:defEx(),games:[],trainings:[],scouting:[],evalPeriods:[],evalResponses:[],
     convocatorias:[],trainingPlans:[],wellness:[],pse:[],
     injuries:[],treatments:[],nutritionAssessments:[],nutritionPlans:[],nutritionAppointments:[],fisioAppointments:[],
@@ -4395,8 +4395,8 @@ function _mcMigrateTemplate(t){
 function _mcGetTemplate(teamId){
   if(!APP.mcTemplates)APP.mcTemplates=[];
   let t=APP.mcTemplates.find(x=>x.teamId===teamId);
-  if(!t){t=_defMcTemplate(teamId);APP.mcTemplates.push(t);saveData();return t;}
-  if(_mcMigrateTemplate(t))saveData();
+  if(!t){t=_defMcTemplate(teamId);APP.mcTemplates.push(t);saveData();cloudUpsert('mc_templates',t);return t;}
+  if(_mcMigrateTemplate(t)){saveData();cloudUpsert('mc_templates',t);}
   return t;
 }
 // Garante (criando se necessário) o registo do microciclo desta semana/equipa —
@@ -4445,27 +4445,27 @@ function _mcSetDayType(dt,typeId){
   const mc=_mcEnsureMc();
   const existing=mc.dayTypes[dt]||{};
   mc.dayTypes[dt]={...existing,typeId,custom:null};
-  saveData();_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);_renderMcSemana();
 }
 function _mcActivateCustomDay(dt){
   const mc=_mcEnsureMc();
   const existing=mc.dayTypes[dt];
   if(!existing||existing.typeId!==null)mc.dayTypes[dt]={...(existing||{}),typeId:null,custom:{label:'',text:''}};
-  saveData();_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);_renderMcSemana();
 }
 function _mcSetDayCustomLabel(dt,label){
   const mc=_mcEnsureMc();
   const existing=mc.dayTypes[dt]||{};
   const cur=existing.custom||{label:'',text:''};
   mc.dayTypes[dt]={...existing,typeId:null,custom:{label,text:cur.text}};
-  saveData();_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);_renderMcSemana();
 }
 function _mcSetDayCustomText(dt,text){
   const mc=_mcEnsureMc();
   const existing=mc.dayTypes[dt]||{};
   const cur=existing.custom||{label:'',text:''};
   mc.dayTypes[dt]={...existing,typeId:null,custom:{label:cur.label,text}};
-  saveData();_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);_renderMcSemana();
 }
 // Repõe a TIPOLOGIA automática, mas mantém um eventual conteúdo (RPE/blocos)
 // editado à parte para este dia — para apagar esse conteúdo usa-se
@@ -4477,7 +4477,7 @@ function _mcResetDayType(dt){
     delete mc.dayTypes[dt].custom;
     if(!mc.dayTypes[dt].contentOverride)delete mc.dayTypes[dt];
   }
-  saveData();_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);_renderMcSemana();
 }
 // ─── Conteúdo do dia, só para esta semana (14/09/2026, pedido do Roger) ───
 // Além de escolher a tipologia, o Roger pode ajustar o RPE/intensidade e os
@@ -4539,7 +4539,7 @@ function _mcSaveDayContent(){
   const mc=_mcEnsureMc();
   const existing=mc.dayTypes[_mcDayContentDt]||{};
   mc.dayTypes[_mcDayContentDt]={...existing,contentOverride:_mcDayContentDraft};
-  saveData();closeMod();toast('Conteúdo do dia guardado ✓');_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);closeMod();toast('Conteúdo do dia guardado ✓');_renderMcSemana();
 }
 function _mcClearDayContentOverride(dt){
   const mc=_mcEnsureMc();
@@ -4547,7 +4547,7 @@ function _mcClearDayContentOverride(dt){
     delete mc.dayTypes[dt].contentOverride;
     if(!mc.dayTypes[dt].typeId&&!mc.dayTypes[dt].custom)delete mc.dayTypes[dt];
   }
-  saveData();closeMod();toast('Conteúdo reposto ao modelo ✓');_renderMcSemana();
+  saveData();cloudUpsert('microcycles',mc);closeMod();toast('Conteúdo reposto ao modelo ✓');_renderMcSemana();
 }
 function _mcDayTypeSelectHtml(dt,resolvedTypeId,isCustom,hasOverride,hasContentOverride){
   const opts=MC_TYPE_ORDER.map(id=>`<option value="${id}" ${(!isCustom&&resolvedTypeId===id)?'selected':''}>${MC_TYPE_LABELS[id]}</option>`).join('');
@@ -4737,13 +4737,13 @@ function _mcSaveTpl(){
   if(!APP.mcTemplates)APP.mcTemplates=[];
   const i=APP.mcTemplates.findIndex(t=>t.teamId===_mcTeam);
   if(i>=0)APP.mcTemplates[i]=_mcTplDraft;else APP.mcTemplates.push(_mcTplDraft);
-  saveData();closeMod();toast('Modelo da semana guardado ✓');_renderMcSemana();
+  saveData();cloudUpsert('mc_templates',_mcTplDraft);closeMod();toast('Modelo da semana guardado ✓');_renderMcSemana();
 }
 function saveMcConfig(){
   const obj=document.getElementById('mc-obj')?.value||'';
   const mc=_mcEnsureMc();
   mc.objective=obj;
-  saveData();
+  saveData();cloudUpsert('microcycles',mc);
 }
 // Reaproveita o editor de eventos do Planeamento em vez de duplicar o formulário.
 function _mcOpenEvent(id){editEvent(id);navTo('planeamento');}
@@ -4863,20 +4863,26 @@ function _saveMacro(){
   if(!name||!startDate||!endDate)return toast('Nome e datas são obrigatórios','err');
   if(endDate<startDate)return toast('A data de fim não pode ser antes da data de início','err');
   if(!APP.macrocycles)APP.macrocycles=[];
+  let _mSaved;
   if(_editMacroId){
     const i=APP.macrocycles.findIndex(m=>m.id===_editMacroId);
-    if(i>=0)APP.macrocycles[i]={...APP.macrocycles[i],name,startDate,endDate,objective};
+    if(i>=0){APP.macrocycles[i]={...APP.macrocycles[i],name,startDate,endDate,objective};_mSaved=APP.macrocycles[i];}
   }else{
     const idx=APP.macrocycles.filter(m=>m.teamId===_mcTeam).length;
-    APP.macrocycles.push({id:uid(),teamId:_mcTeam,name,startDate,endDate,objective,color:MACRO_COLORS[idx%MACRO_COLORS.length]});
+    _mSaved={id:uid(),teamId:_mcTeam,name,startDate,endDate,objective,color:MACRO_COLORS[idx%MACRO_COLORS.length]};
+    APP.macrocycles.push(_mSaved);
   }
-  saveData();_showMacroForm=false;_editMacroId=null;toast('Fase guardada ✓');_renderMacrociclosEpoca();
+  saveData();if(_mSaved)cloudUpsert('macrocycles',_mSaved);_showMacroForm=false;_editMacroId=null;toast('Fase guardada ✓');_renderMacrociclosEpoca();
 }
-function _deleteMacro(id){
+async function _deleteMacro(id){
   if(!confirm('Apagar esta fase da época?'))return;
-  _markDeleted('macrocycles',id);
   APP.macrocycles=(APP.macrocycles||[]).filter(m=>m.id!==id);
-  saveData();toast('Fase apagada');_renderMacrociclosEpoca();
+  saveData();
+  // Tabela dedicada (ver CLAUDE.md, 15/12/2026) — eliminação direta na cloud, mesmo
+  // padrão de deleteScout/deleteConv/deletePeriod. Já não precisa de _markDeleted:
+  // 'macrocycles' saiu do merge de staleness em pushAppMeta (não está no _localSnap).
+  if(_sync&&_supa){try{await _supa.from('macrocycles').delete().eq('id',id);}catch(err){_warnSyncFailure('macrocycles (apagar)',err);}}
+  toast('Fase apagada');_renderMacrociclosEpoca();
 }
 // PDF de Microciclos/Macrociclos — adapta-se ao separador ativo (_mcView), mesmo
 // padrão do botão único de exportPlaneamentoPDF (Semanal/Mensal). Semana: grelha
@@ -24425,6 +24431,9 @@ async function forceSyncAll(){
     await upsertAll('convocatorias',APP.convocatorias);
     await upsertAll('eval_periods',APP.evalPeriods);
     await upsertAll('eval_responses',APP.evalResponses);
+    await upsertAll('microcycles',APP.microcycles);
+    await upsertAll('macrocycles',APP.macrocycles);
+    await upsertAll('mc_templates',APP.mcTemplates);
     await pushAppMeta();
     toast('✅ Sincronização completa!');
   }catch(e){console.error(e);toast('Erro na sincronização: '+e.message,'err');}
@@ -24673,19 +24682,30 @@ async function pullCloud(){
       // incidente #5/#6 — evalPeriods/evalResponses foram apagados em silêncio no mesmo
       // evento que esvaziou o scouting, só descoberto ao investigar esta migração).
       // Upsert linha a linha, imune ao overwrite do blob `meta` inteiro.
-      ['eval_periods','eval_periods',(d)=>APP.evalPeriods=_applyPendingSyncGuard('evalPeriods',d.map(r=>({...r,
+      ['eval_periods','eval_periods',(d)=>APP.evalPeriods=_applyPendingSyncGuard('eval_periods',d.map(r=>({...r,
         teamId:r.team_id,openDate:r.open_date,closeDate:r.close_date,createdAt:r.created_at})))],
       // Respostas de Avaliação: tabela dedicada própria, mesmo padrão/data. Os campos
       // jsonb mapeiam com `||{}`/`||[]` (ao contrário de 'games') porque, ao contrário de
       // liveSession/etc., nada nesta app distingue "nunca avaliado" de "avaliado com
       // valores vazios" para fisico/mental/ratios/tatOfens/etc. — são sempre tratados como
       // arrays/objetos a preencher, nunca por "if(!resp.fisico)" para decidir inicializar.
-      ['eval_responses','eval_responses',(d)=>APP.evalResponses=_applyPendingSyncGuard('evalResponses',d.map(r=>({...r,
+      ['eval_responses','eval_responses',(d)=>APP.evalResponses=_applyPendingSyncGuard('eval_responses',d.map(r=>({...r,
         periodId:r.period_id,athleteId:r.athlete_id,
         fisico:r.fisico||[],mental:r.mental||[],ratios:r.ratios||{},
         tatOfens:r.tat_ofens||[],tecOfens:r.tec_ofens||[],tatDefens:r.tat_defens||[],tecDefens:r.tec_defens||[],
         pontosFortes:r.pontos_fortes,pontosFracos:r.pontos_fracos,
         avaliacaoGeral:r.avaliacao_geral,metasObjetivos:r.metas_objetivos,areasAprimoramento:r.areas_aprimoramento})))],
+      // Microciclos: tabela dedicada própria desde 15/12/2026 (ver CLAUDE.md, incidente #6
+      // — mesmo evento que apagou evalPeriods/evalResponses/scouting também apagou isto).
+      // Upsert linha a linha, imune ao overwrite do blob `meta` inteiro.
+      ['microcycles','microcycles',(d)=>APP.microcycles=_applyPendingSyncGuard('microcycles',d.map(r=>({...r,
+        teamId:r.team_id,dayTypes:r.day_types||{}})))],
+      // Macrociclos (fases da época): tabela dedicada própria, mesmo padrão/data.
+      ['macrocycles','macrocycles',(d)=>APP.macrocycles=_applyPendingSyncGuard('macrocycles',d.map(r=>({...r,
+        teamId:r.team_id,startDate:r.start_date,endDate:r.end_date})))],
+      // Molde da semana (1 registo por equipa): tabela dedicada própria, mesmo padrão/data.
+      ['mc_templates','mc_templates',(d)=>APP.mcTemplates=_applyPendingSyncGuard('mc_templates',d.map(r=>({...r,
+        teamId:r.team_id,days:r.days||{},weekSummary:r.week_summary||{}})))],
       // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
       // mesmo padrão de trainings/athletes). IMPORTANTE: os campos jsonb (liveSession,
       // playerPositions, etc.) mapeiam para `undefined` quando a coluna vem null/ausente
@@ -24826,10 +24846,17 @@ async function pullCloud(){
       // CLAUDE.md, incidente #5. pushAppMeta() deixou de enviar 'scouting' no payload
       // do blob — este campo só continua a aparecer em clubs já sincronizados antes
       // desta migração, como resíduo morto que nunca mais é escrito nem lido.
-      if(m.microcycles)APP.microcycles=m.microcycles;
-      if(m.sessions)APP.sessions=m.sessions;
-      if(m.macrocycles)APP.macrocycles=m.macrocycles;
-      if(m.mcTemplates)APP.mcTemplates=m.mcTemplates;
+      // NOTA: microcycles/macrocycles/mcTemplates NÃO são lidos daqui de propósito
+      // (15/12/2026) — têm tabela dedicada própria (ver array `pulls` acima), mesmo
+      // padrão de 'scouting'/'evalPeriods'. Ver CLAUDE.md, incidente #6 — microcycles e
+      // macrocycles foram apagados no mesmo evento que esvaziou scouting/evalPeriods/
+      // evalResponses; mcTemplates sobreviveu, mas sai do blob na mesma por continuar
+      // vulnerável ao mesmo risco estrutural.
+      // NOTA: 'sessions' foi removido do blob por completo (15/12/2026) — já era código
+      // morto desde 02/09/2026 (a grelha semanal passou a ler APP.schedule diretamente,
+      // ver comentário em "MICROCICLOS / MACROCICLOS" acima), por isso não ganhou tabela
+      // dedicada: as 16 entradas antigas recuperadas do backup de 03/11/2026 não têm
+      // nenhum ecrã que as volte a mostrar, não é uma migração, é limpeza de código morto.
       // exercises/gymSheets deixaram de vir daqui (01/09/2026) — têm tabelas
       // dedicadas próprias, puxadas acima no array `pulls`. Ver
       // feedback_sps_biblioteca_exercicios_wipe.
@@ -24913,34 +24940,21 @@ async function pushAppMeta(_pushRetry){
         // local substitui (por id) o equivalente vindo da cloud — a alteração que disparou este
         // push nunca se perde, e o que outras sessões acrescentaram entretanto também não. Ver
         // memória feedback_sps_meta_staleness_guard / feedback_sps_meta_local_change_lost_on_merge.
-        const _localSnap={
-          microcycles:APP.microcycles||[], sessions:APP.sessions||[],
-          macrocycles:APP.macrocycles||[], mcTemplates:APP.mcTemplates||[]
-          // exercises/gymSheets removidos daqui (01/09/2026), trainings removido daqui
-          // (15/09/2026), games removido daqui (15/09/2026), scouting, convocatorias,
-          // evalPeriods e evalResponses removidos daqui (15/12/2026, incidentes #5/#6) —
-          // já não fazem parte do meta blob, têm tabelas dedicadas com o seu próprio
-          // cloudUpsert por linha. 'evaluations' removido por ser código morto (nunca
-          // escrito em lado nenhum) — nem é tabela dedicada nem faz falta no snapshot.
-          // 'games' em particular tinha aqui uma fusão por riqueza própria
-          // (_gdMergeGamesForPush) e 'convocatorias' uma fusão campo-a-campo própria
-          // (_mergeConvocatorias) só necessárias porque os arrays inteiros viviam num
-          // blob partilhado — com upsert por linha (ver saveData()/cloudUpsert em cada
-          // ponto de escrita) esse risco de um dispositivo desatualizado apagar OUTROS
-          // registos deixa de existir: cada escrita só toca na linha em edição. Ver
-          // CLAUDE.md, incidentes #2 e #3.
-        };
+        // NOTA (15/12/2026): este merge de staleness por snapshot local já não tem
+        // nenhum campo para proteger — exercises/gymSheets saíram daqui a 01/09/2026,
+        // trainings/games a 15/09/2026 (incidentes #2/#3), e scouting/convocatorias/
+        // evalPeriods/evalResponses/microcycles/macrocycles/mcTemplates a 15/12/2026
+        // (incidentes #5/#6) — todos têm agora tabela dedicada com o seu próprio
+        // cloudUpsert por linha, upsert por id, imune a este tipo de overwrite. 'games'
+        // tinha aqui uma fusão por riqueza própria (_gdMergeGamesForPush) e
+        // 'convocatorias' uma fusão campo-a-campo própria (_mergeConvocatorias), só
+        // necessárias porque os arrays inteiros viviam num blob partilhado — com upsert
+        // por linha esse risco de um dispositivo desatualizado apagar OUTROS registos
+        // deixa de existir: cada escrita só toca na linha em edição. 'evaluations'/
+        // 'sessions' foram removidos por serem código morto. Ver CLAUDE.md, incidentes
+        // #2, #3, #5 e #6. O pullCloud() ainda corre aqui (config/teams/schedule
+        // continuam no blob e precisam de ser atualizados antes de prosseguir).
         await pullCloud();
-        Object.keys(_localSnap).forEach(key=>{
-          const fresh=APP[key]||[];
-          const local=_localSnap[key]||[];
-          const localIds=new Set(local.filter(x=>x&&x.id).map(x=>x.id));
-          const deletedIds=_pendingDeletes[key]||new Set();
-          // Um item da cloud só sobrevive ao merge se não tiver sido também editado
-          // (localIds — a versão local ganha) nem apagado (deletedIds) nesta sessão.
-          const keep=fresh.filter(f=>!f||!f.id||(!localIds.has(f.id)&&!deletedIds.has(f.id)));
-          APP[key]=[...keep,...local];
-        });
         saveData();
         if(!_pushRetry)return pushAppMeta(true);
         console.warn('[pushAppMeta] staleness persistente mesmo após fusão — a gravar mesmo assim para não bloquear o utilizador');
@@ -24987,10 +25001,13 @@ async function pushAppMeta(_pushRetry){
       // risco de 'games'/'trainings'; 'convocatorias' tinha uma fusão campo-a-campo
       // própria só para mitigar o mesmo risco, ver _mergeConvocatorias, agora sem
       // chamadores).
-      microcycles:APP.microcycles||[],
-      sessions:APP.sessions||[],
-      macrocycles:APP.macrocycles||[],
-      mcTemplates:APP.mcTemplates||[]
+      // 'microcycles'/'macrocycles'/'mcTemplates' deixaram de fazer parte deste blob a
+      // partir de 15/12/2026 — têm tabela dedicada própria (ver CLAUDE.md, incidente #6
+      // — microcycles/macrocycles foram apagados no mesmo evento que esvaziou scouting/
+      // evalPeriods/evalResponses; mcTemplates sobreviveu mas sai do blob na mesma, pelo
+      // mesmo risco estrutural). 'sessions' removido por completo — código morto desde
+      // 02/09/2026 (a grelha semanal lê APP.schedule diretamente, nunca mais leu
+      // APP.sessions).
       // exercises/gymSheets deixaram de fazer parte deste blob a partir de
       // 01/09/2026 — passaram para tabelas dedicadas ('exercises'/'gym_sheets',
       // uma linha por item, cloudUpsert normal). Motivo: mesmo com o merge raso
@@ -25182,6 +25199,18 @@ const _CLOUD_TABLE_SCHEMA={
     rename:{periodId:'period_id',athleteId:'athlete_id',tatOfens:'tat_ofens',tecOfens:'tec_ofens',
       tatDefens:'tat_defens',tecDefens:'tec_defens',pontosFortes:'pontos_fortes',pontosFracos:'pontos_fracos',
       avaliacaoGeral:'avaliacao_geral',metasObjetivos:'metas_objetivos',areasAprimoramento:'areas_aprimoramento'}},
+  // Microciclos: tabela dedicada própria desde 15/12/2026 (ver CLAUDE.md, incidente #6 —
+  // mesmo evento que apagou evalPeriods/evalResponses/scouting também apagou isto).
+  microcycles:{cols:['id','team_id','week','objective','day_types','mesocycle'],
+    rename:{teamId:'team_id',dayTypes:'day_types'}},
+  // Macrociclos (fases da época): tabela dedicada própria, mesmo padrão/data.
+  macrocycles:{cols:['id','team_id','name','start_date','end_date','objective','color'],
+    rename:{teamId:'team_id',startDate:'start_date',endDate:'end_date'}},
+  // Molde da semana (1 registo por equipa): tabela dedicada própria, mesmo padrão/data.
+  // Sobreviveu ao evento do incidente #6, mas sai do blob na mesma — continuava
+  // vulnerável ao mesmo risco estrutural enquanto lá ficasse.
+  mc_templates:{cols:['id','team_id','days','week_summary'],
+    rename:{teamId:'team_id',weekSummary:'week_summary'}},
   // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
   // mesmo padrão de trainings/athletes/schedule_events). Uma linha por Jogo, upsert
   // por id disparado a partir de saveData() sempre que há um jogo "em vista"
