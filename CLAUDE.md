@@ -7972,3 +7972,71 @@ alterações, continuam todas a passar.
 padrão de `games`/`trainings`. Seguem-se, ainda hoje, a pedido do Roger, os restantes campos
 do blob `meta`: `convocatorias`, `evaluations`/`evalPeriods`/`evalResponses`, e
 `microcycles`/`macrocycles`/`mcTemplates`/`sessions`.
+
+## sps-v263 (15/12/2026, continuação): `convocatorias` sai do blob `meta` — tabela dedicada própria
+
+Segundo campo do pedido "resolve isso de vez" a sair do blob `meta`. Era o mais arriscado dos
+restantes: 39 referências, atualizado de MUITOS sítios diferentes (staff — Pré-Jogo do Jogo —
+e atleta — RSVP, checklist do Dia de Jogo, marcação de "vista"), e já tinha uma proteção
+bespoke própria (`_mergeConvocatorias`, fusão campo-a-campo antes de cada `pushAppMeta()`)
+construída especificamente porque o array inteiro vivia no blob partilhado e várias atletas
+costumam responder RSVP quase ao mesmo tempo.
+
+**Estrutura:** uma linha por convocatória (ligada a um Jogo via `gameId`, ou manual/sem jogo),
+com os campos de logística copiados do Jogo (`_syncConvocatoriaFromGame`) mais os campos que só
+existem na própria convocatória: `seenBy` (quem já viu), `rsvp` (resposta Vou/Não vou por
+atleta), `djChecks` (checklist do Dia de Jogo por atleta).
+
+**O que foi feito:**
+- Tabela nova `public.convocatorias` (RLS `anon_all`), 26 colunas incluindo `game_id`,
+  `team_id`, `athletes`/`lineup`/`subs`/`bancada` (jsonb), `seen_by`/`rsvp`/`dj_checks` (jsonb).
+  As 19 convocatórias existentes migradas por SQL direto a partir do blob — confirmado 19/19.
+- `pullCloud()`: nova entrada no array `pulls`; deixou de ler `m.convocatorias` do blob.
+- `pushAppMeta()`: `convocatorias` removido do objeto `meta` construído; **a fusão
+  campo-a-campo que corria SEMPRE antes de cada push (`_mergeConvocatorias`) foi removida** —
+  já não é precisa, cada convocatória upserta só a sua própria linha, não há mais um array
+  inteiro partilhado para duas sessões pisarem-se uma à outra. A função `_mergeConvocatorias`
+  ficou no código sem chamadores (mesmo critério já usado para `_gdMergeGamesForPush` no
+  Incidente #3 — não remover código morto numa área sensível só porque deixou de ser chamado).
+- `_CLOUD_TABLE_SCHEMA`: nova entrada `convocatorias`.
+- **Pontos de escrita, cada um a passar a chamar `cloudUpsert('convocatorias',...)` ou o
+  delete direto na Supabase:**
+  - `saveData()` ganhou, a par do `_hotGame` já existente (Incidente #3), um `_hotConv` —
+    sempre que há um Jogo "em vista" (`_jogoDetailId`), sincroniza também a convocatória
+    ligada a esse jogo (ou apaga-a na cloud, por `game_id`, se `_syncConvocatoriaFromGame`
+    a tiver removido por a convocatória ter ficado vazia). Cobre todos os pontos do Pré-Jogo
+    que mexem em convocatoria/onze/logística sem precisar de tocar em cada um.
+  - `atRsvpYes`/`atRsvpDeclineConfirm`/`atRsvpReset` (RSVP da atleta), `_djToggle` (checklist
+    do Dia de Jogo), e a marcação de "vista" em `renderAtConvoc()` (esta última pode tocar em
+    várias convocatórias de uma vez — todas as alteradas são agora push para a cloud, não só
+    a 1ª) — todos do lado da atleta, onde `_jogoDetailId` nunca está definido.
+  - `saveConvocatoria()`/`deleteConv()`/`_publishConvNow()` (convocatórias manuais, sem jogo,
+    geridas na página Convocatórias). `deleteConv` passou a `async`, já não precisa de
+    `_markDeleted` (mesmo motivo do `deleteTreino`/`deleteScout`).
+
+**Bug relacionado apanhado e corrigido de passagem, na mesma função (`_purgeAthleteRefs`,
+chamada por `deleteAthlete()` ao remover uma atleta do plantel):** esta função já purgava o id
+da atleta de jogos antigos (`g.convocatoria`/`lineup`/`subs`/`bancada`/`captain`/etc.) desde o
+Incidente #3, mas nunca tinha sido atualizada para empurrar esses jogos alterados para a
+cloud — `deleteAthlete()` corre a partir da página do Plantel, onde `_jogoDetailId` é sempre
+`null`, por isso o hook central de `saveData()` nunca chegava a esses jogos. O id fantasma
+ficava limpo só localmente; a cloud continuava com a atleta já apagada ainda na
+convocatória/onze de jogos antigos, possivelmente para sempre (um jogo passado pode nunca mais
+ser aberto para disparar outro `cloudUpsert`). **Fix:** `_purgeAthleteRefs` passou a chamar
+`cloudUpsert('games',g)` para cada jogo alterado (a par do já existente `_syncConvocatoriaFromGame`),
+e a empurrar/apagar explicitamente cada convocatória tocada (ligada a jogo ou manual).
+
+SW continua em `sps-v263` (mesmo deploy do Scouting, acima). Testado: `node --check` ao
+ficheiro inteiro; novo harness em Node (`test_convocatorias_v263.js`) — 25 verificações: o
+mapeamento de `_CLOUD_TABLE_SCHEMA.convocatorias`, as 3 funções de RSVP e `_djToggle` a chamar
+`cloudUpsert`, um RSVP real de ponta a ponta, `saveConvocatoria`/`_publishConvNow` a chamar
+`cloudUpsert` e `deleteConv` a chamar o delete direto sem `_markDeleted`, `saveData()` a
+sincronizar (ou apagar) a convocatória do jogo "em vista", e um teste de ponta a ponta de
+`_purgeAthleteRefs` com um jogo real (confirma o jogo E a convocatória ligada a ele pushed para
+a cloud sem a atleta apagada, e uma convocatória manual que ficou vazia removida localmente E
+apagada na cloud). Suites de regressão pré-existentes (sps-v259 a v262, mais o novo teste do
+Scouting) re-corridas sem alterações, continuam todas a passar.
+
+**Ainda por fazer:** nada pendente para `convocatorias` em si. Seguem-se, ainda hoje,
+`evaluations`/`evalPeriods`/`evalResponses` e `microcycles`/`macrocycles`/`mcTemplates`/
+`sessions`.

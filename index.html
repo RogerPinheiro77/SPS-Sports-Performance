@@ -773,6 +773,16 @@ function saveData(){
     if(_jogoDetailId){
       const _hotGame=(APP.games||[]).find(x=>x.id===_jogoDetailId);
       if(_hotGame)cloudUpsert('games',_hotGame);
+      // Convocatórias: tabela dedicada própria desde 15/12/2026, mesmo motivo/padrão de
+      // 'games' acima — _syncConvocatoriaFromGame() (chamada sempre que o Pré-Jogo edita
+      // convocatoria/onze/logística) atualiza APP.convocatorias em memória; sincronizar
+      // aqui cobre esse ponto central sem ter de tocar em cada função que o dispara. Se a
+      // convocatória ficou vazia (removida por _syncConvocatoriaFromGame), apaga também
+      // na cloud — por id de jogo, não de convocatória, porque o id local já não existe
+      // depois de splice().
+      const _hotConv=(APP.convocatorias||[]).find(x=>x.gameId===_jogoDetailId);
+      if(_hotConv)cloudUpsert('convocatorias',_hotConv);
+      else _supa.from('convocatorias').delete().eq('game_id',_jogoDetailId).then(({error})=>{if(error)_warnSyncFailure('convocatorias (apagar)',error);}).catch(err=>_warnSyncFailure('convocatorias (apagar)',err));
     }
   }
 }
@@ -5651,17 +5661,40 @@ function _purgeAthleteRefs(id){
     if(g.playerTasks&&g.playerTasks[id]){delete g.playerTasks[id];changed=true;}
     if(g.noShow&&g.noShow[id]!==undefined){delete g.noShow[id];changed=true;}
     if(g.penaltyTakers&&g.penaltyTakers.includes(id)){g.penaltyTakers=g.penaltyTakers.map(x=>x===id?'':x);changed=true;}
-    if(changed)_syncConvocatoriaFromGame(g);
+    if(changed){
+      _syncConvocatoriaFromGame(g);
+      // sps-v263: 'games'/'convocatorias' são tabelas dedicadas (incidentes #3 e estrutural
+      // de 15/12/2026) — este caminho (apagar atleta do plantel, _purgeAthleteRefs) corre
+      // fora do ecrã de detalhe do Jogo (_jogoDetailId fica null na página do Plantel), por
+      // isso o hook central de saveData() nunca sincronizava jogos antigos purgados aqui.
+      // Sem isto, o id fantasma ficava limpo só localmente — a cloud continuava com a
+      // atleta apagada ainda na convocatória/onze de jogos antigos até algo mais disparar
+      // um cloudUpsert desse jogo em concreto (podia nunca acontecer para um jogo passado).
+      if(_sync&&_supa){
+        cloudUpsert('games',g);
+        const _gc=(APP.convocatorias||[]).find(x=>x.gameId===g.id);
+        if(_gc)cloudUpsert('convocatorias',_gc);
+        else _supa.from('convocatorias').delete().eq('game_id',g.id).catch(err=>_warnSyncFailure('convocatorias (apagar)',err));
+      }
+    }
   });
+  const _convChanged=[];
   (APP.convocatorias||[]).forEach(c=>{
-    if(c.athletes&&c.athletes.includes(id))c.athletes=c.athletes.filter(x=>x!==id);
-    if(c.seenBy&&c.seenBy.some(s=>s.athleteId===id))c.seenBy=c.seenBy.filter(s=>s.athleteId!==id);
-    if(c.rsvp&&c.rsvp[id])delete c.rsvp[id];
-    if(c.djChecks&&c.djChecks[id])delete c.djChecks[id];
+    let touched=false;
+    if(c.athletes&&c.athletes.includes(id)){c.athletes=c.athletes.filter(x=>x!==id);touched=true;}
+    if(c.seenBy&&c.seenBy.some(s=>s.athleteId===id)){c.seenBy=c.seenBy.filter(s=>s.athleteId!==id);touched=true;}
+    if(c.rsvp&&c.rsvp[id]){delete c.rsvp[id];touched=true;}
+    if(c.djChecks&&c.djChecks[id]){delete c.djChecks[id];touched=true;}
+    if(touched)_convChanged.push(c);
   });
   // Convocatórias manuais (sem jogo) que ficaram vazias são removidas — as ligadas a
   // jogo já foram tratadas acima pelo _syncConvocatoriaFromGame (remove se vazio).
+  const _emptyManualIds=(APP.convocatorias||[]).filter(c=>!c.gameId&&!(c.athletes&&c.athletes.length)).map(c=>c.id);
   APP.convocatorias=(APP.convocatorias||[]).filter(c=>c.gameId||(c.athletes&&c.athletes.length));
+  if(_sync&&_supa){
+    _convChanged.filter(c=>APP.convocatorias.includes(c)).forEach(c=>cloudUpsert('convocatorias',c));
+    _emptyManualIds.forEach(cid=>_supa.from('convocatorias').delete().eq('id',cid).catch(err=>_warnSyncFailure('convocatorias (apagar)',err)));
+  }
 }
 
 // ─── Tipo de Jogo + Competição (dropdown ligado às competições da época) ──
@@ -13284,12 +13317,21 @@ function saveConvocatoria(){
   if(!sel.length)return toast('Seleciona pelo menos uma atleta','err');
   const c={id:uid(),teamId:_convTeam,gameId:null,date,time:document.getElementById('cf-time').value||'',publishAt:document.getElementById('cf-publish').value||'',notes:document.getElementById('cf-notes').value,athletes:sel,seenBy:[]};
   APP.convocatorias.push(c);
-  saveData();_showConvForm=false;toast('Convocatória guardada ✓');renderConvocatorias();
+  saveData();cloudUpsert('convocatorias',c);_showConvForm=false;toast('Convocatória guardada ✓');renderConvocatorias();
 }
-function deleteConv(id){if(!confirm('Apagar?'))return;_markDeleted('convocatorias',id);APP.convocatorias=APP.convocatorias.filter(c=>c.id!==id);saveData();toast('Apagada');renderConvocatorias();}
+async function deleteConv(id){
+  if(!confirm('Apagar?'))return;
+  APP.convocatorias=APP.convocatorias.filter(c=>c.id!==id);
+  saveData();
+  // Tabela dedicada (ver CLAUDE.md, 15/12/2026) — eliminação direta na cloud, mesmo
+  // padrão de deleteTreino/deleteScout. Já não precisa de _markDeleted: 'convocatorias'
+  // saiu do merge de staleness em pushAppMeta (não está no _localSnap).
+  if(_sync&&_supa){try{await _supa.from('convocatorias').delete().eq('id',id);}catch(err){_warnSyncFailure('convocatorias (apagar)',err);}}
+  toast('Apagada');renderConvocatorias();
+}
 function _publishConvNow(id){
   const c=APP.convocatorias.find(x=>x.id===id);if(!c)return;
-  c.publishAt='';saveData();toast('Convocatória publicada ✓');renderConvocatorias();
+  c.publishAt='';saveData();cloudUpsert('convocatorias',c);toast('Convocatória publicada ✓');renderConvocatorias();
 }
 
 // ─── BIBLIOTECA ───────────────────────────────────────────
@@ -22513,7 +22555,7 @@ function _djToggle(gid,idx){
   if(!c.djChecks)c.djChecks={};
   if(!c.djChecks[AID])c.djChecks[AID]={};
   c.djChecks[AID][idx]=!c.djChecks[AID][idx];
-  saveData();
+  saveData();cloudUpsert('convocatorias',c);
   _atOpenDiaJogo(gid);
 }
 function _atOpenDiaJogo(gid){
@@ -24096,7 +24138,7 @@ function atRsvpYes(convId){
   if(!c.rsvp)c.rsvp={};
   c.rsvp[AID]={status:'yes',reason:'',respondedAt:new Date().toISOString()};
   _rsvpDeclining.delete(convId);
-  saveData();renderAtConvoc();toast('Confirmaste presença ✓');
+  saveData();cloudUpsert('convocatorias',c);renderAtConvoc();toast('Confirmaste presença ✓');
 }
 function atRsvpDeclineStart(convId){_rsvpDeclining.add(convId);renderAtConvoc();}
 function atRsvpDeclineCancel(convId){_rsvpDeclining.delete(convId);renderAtConvoc();}
@@ -24108,13 +24150,13 @@ function atRsvpDeclineConfirm(convId){
   if(!c.rsvp)c.rsvp={};
   c.rsvp[AID]={status:'no',reason,respondedAt:new Date().toISOString()};
   _rsvpDeclining.delete(convId);
-  saveData();renderAtConvoc();toast('Resposta registada');
+  saveData();cloudUpsert('convocatorias',c);renderAtConvoc();toast('Resposta registada');
 }
 function atRsvpReset(convId){
   const c=APP.convocatorias.find(x=>x.id===convId);if(!c)return;
   if(c.rsvp)delete c.rsvp[AID];
   _rsvpDeclining.delete(convId);
-  saveData();renderAtConvoc();
+  saveData();cloudUpsert('convocatorias',c);renderAtConvoc();
 }
 function _rsvpBlockHtml(c){
   const r=_rsvpOf(c);
@@ -24269,11 +24311,12 @@ function renderAtConvoc(){
   const past=APP.convocatorias.filter(c=>c.athletes?.includes(AID)&&c.date<td&&_convIsPublished(c)).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5);
   // Marca como "vista" (visível ao treinador) assim que a atleta abre esta página.
   let dirty=false;
+  const _seenChanged=[];
   convs.concat(past).forEach(c=>{
     if(!c.seenBy)c.seenBy=[];
-    if(!c.seenBy.some(s=>s.athleteId===AID)){c.seenBy.push({athleteId:AID,seenAt:new Date().toISOString()});dirty=true;}
+    if(!c.seenBy.some(s=>s.athleteId===AID)){c.seenBy.push({athleteId:AID,seenAt:new Date().toISOString()});dirty=true;_seenChanged.push(c);}
   });
-  if(dirty)saveData();
+  if(dirty){saveData();_seenChanged.forEach(c=>cloudUpsert('convocatorias',c));}
   document.getElementById('atp-convoc').innerHTML=`
   <div class="sh-t" style="font-size:16px;font-weight:800;margin-bottom:16px"><i class="ti ti-clipboard-list" style="margin-right:6px;vertical-align:-3px;color:#2dd4bf" aria-hidden="true"></i>Convocatórias</div>
   ${convs.length?convs.map(c=>{
@@ -24366,6 +24409,7 @@ async function forceSyncAll(){
     await upsertAll('training_plans',APP.trainingPlans);
     await upsertAll('trainings',APP.trainings);
     await upsertAll('scouting',APP.scouting);
+    await upsertAll('convocatorias',APP.convocatorias);
     await pushAppMeta();
     toast('✅ Sincronização completa!');
   }catch(e){console.error(e);toast('Erro na sincronização: '+e.message,'err');}
@@ -24600,6 +24644,16 @@ async function pullCloud(){
       // mesmo padrão de trainings/games). Upsert linha a linha, imune ao overwrite do
       // blob `meta` inteiro.
       ['scouting','scouting',(d)=>APP.scouting=_applyPendingSyncGuard('scouting',d.map(r=>({...r,addedAt:r.added_at})))],
+      // Convocatórias: tabela dedicada própria desde 15/12/2026 — mesmo padrão. A fusão
+      // campo-a-campo que existia só por causa do blob (_mergeConvocatorias) deixa de ser
+      // precisa — cada convocatória upserta a sua própria linha.
+      ['convocatorias','convocatorias',(d)=>APP.convocatorias=_applyPendingSyncGuard('convocatorias',d.map(r=>({...r,
+        gameId:r.game_id,teamId:r.team_id,publishAt:r.publish_at,viceCaptain:r.vice_captain,
+        concentracaoLocal:r.concentracao_local,concentracaoHora:r.concentracao_hora,refeicaoAntes:r.refeicao_antes,refeicaoApos:r.refeicao_apos,
+        palestraPreJogoHora:r.palestra_pre_jogo_hora,palestraPreJogoLocal:r.palestra_pre_jogo_local,
+        palestraPreAquecimentoHora:r.palestra_pre_aquecimento_hora,
+        athletes:r.athletes||[],lineup:r.lineup||[],subs:r.subs||[],bancada:r.bancada||[],
+        seenBy:r.seen_by||[],rsvp:r.rsvp||{},djChecks:r.dj_checks||{}})))],
       // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
       // mesmo padrão de trainings/athletes). IMPORTANTE: os campos jsonb (liveSession,
       // playerPositions, etc.) mapeiam para `undefined` quando a coluna vem null/ausente
@@ -24725,7 +24779,10 @@ async function pullCloud(){
       // já puxada acima) é a fonte de verdade. meta.schedule é só um backup legado escrito
       // por pushAppMeta; deixá-lo sobrepor aqui fazia o pull reverter para dados desatualizados
       // sempre que a tabela schedule_events fosse editada fora do fluxo normal da app.
-      if(m.convocatorias)APP.convocatorias=m.convocatorias;
+      // NOTA: convocatorias NÃO é lido daqui de propósito (15/12/2026) — tem tabela
+      // dedicada própria (ver array `pulls` acima). A fusão campo-a-campo que existia
+      // em pushAppMeta() (_mergeConvocatorias) só por causa do blob partilhado deixou de
+      // ser necessária — cada convocatória upserta a sua própria linha.
       // NOTA: scouting NÃO é lido daqui de propósito (15/12/2026) — tem tabela dedicada
       // própria (ver array `pulls` acima), mesmo padrão de 'trainings'/'games'. Ver
       // CLAUDE.md, incidente #5. pushAppMeta() deixou de enviar 'scouting' no payload
@@ -24801,13 +24858,11 @@ async function pushAppMeta(_pushRetry){
     // Verificação leve (1 SELECT) antes de cada gravação do blob inteiro.
     try{
       const {data:chk}=await _supa.from('clubs').select('updated_at, meta').eq('id',_cid).maybeSingle();
-      // Convocatórias: fusão campo-a-campo SEMPRE (não só quando a guarda de staleness
-      // abaixo dispara) — o problema descrito acima pode acontecer mesmo dentro da janela
-      // de 2s que essa guarda tolera, já que várias atletas costumam responder quase ao
-      // mesmo tempo assim que uma convocatória é publicada. Ver _mergeConvocatorias acima.
-      if(chk&&chk.meta&&chk.meta.convocatorias){
-        APP.convocatorias=_mergeConvocatorias(chk.meta.convocatorias,APP.convocatorias||[],_pendingDeletes.convocatorias);
-      }
+      // NOTA (15/12/2026): 'convocatorias' deixou de precisar da fusão campo-a-campo que
+      // vivia aqui (_mergeConvocatorias, ver função acima — fica sem chamadores, não
+      // removida por não ser preciso mexer mais do que o necessário numa área sensível,
+      // mesmo critério já usado para _gdMergeGamesForPush no incidente #3) — passou a
+      // tabela dedicada própria, cada convocatória upserta só a sua própria linha.
       if(chk&&chk.updated_at&&_metaSyncAt&&new Date(chk.updated_at).getTime()>new Date(_metaSyncAt).getTime()+2000){
         console.warn('[pushAppMeta] cloud mais recente que a última sincronização deste separador — a fundir com a alteração local antes de gravar');
         // ATENÇÃO (2026-08-18, sps-v22): a versão anterior desta guarda fazia só pullCloud()
@@ -24820,27 +24875,24 @@ async function pushAppMeta(_pushRetry){
         // local substitui (por id) o equivalente vindo da cloud — a alteração que disparou este
         // push nunca se perde, e o que outras sessões acrescentaram entretanto também não. Ver
         // memória feedback_sps_meta_staleness_guard / feedback_sps_meta_local_change_lost_on_merge.
-        // 'convocatorias' fica de fora deste snapshot — já foi fundida campo-a-campo acima,
-        // meter-lhe aqui a lógica "registo inteiro local ganha" desfaria essa fusão.
         const _localSnap={
           evaluations:APP.evaluations||[], evalPeriods:APP.evalPeriods||[],
           evalResponses:APP.evalResponses||[],
           microcycles:APP.microcycles||[], sessions:APP.sessions||[],
           macrocycles:APP.macrocycles||[], mcTemplates:APP.mcTemplates||[]
           // exercises/gymSheets removidos daqui (01/09/2026), trainings removido daqui
-          // (15/09/2026), games removido daqui (15/09/2026), scouting removido daqui
-          // (15/12/2026, incidente #5) — já não fazem parte do meta blob, têm tabelas
-          // dedicadas com o seu próprio cloudUpsert por linha.
+          // (15/09/2026), games removido daqui (15/09/2026), scouting e convocatorias
+          // removidos daqui (15/12/2026, incidentes #5/estrutural) — já não fazem parte
+          // do meta blob, têm tabelas dedicadas com o seu próprio cloudUpsert por linha.
           // 'games' em particular tinha aqui uma fusão por riqueza própria
-          // (_gdMergeGamesForPush) só necessária porque o array inteiro vivia num
-          // blob partilhado — com upsert por jogo (ver saveData()/saveJogo()) esse
-          // risco de um dispositivo desatualizado apagar OUTROS jogos deixa de
-          // existir: cada escrita só toca na linha do jogo em edição. Ver CLAUDE.md,
-          // incidentes #2 e #3.
+          // (_gdMergeGamesForPush) e 'convocatorias' uma fusão campo-a-campo própria
+          // (_mergeConvocatorias) só necessárias porque os arrays inteiros viviam num
+          // blob partilhado — com upsert por linha (ver saveData()/cloudUpsert em cada
+          // ponto de escrita) esse risco de um dispositivo desatualizado apagar OUTROS
+          // registos deixa de existir: cada escrita só toca na linha em edição. Ver
+          // CLAUDE.md, incidentes #2 e #3.
         };
-        const _convSnap=APP.convocatorias;
         await pullCloud();
-        APP.convocatorias=_convSnap;
         Object.keys(_localSnap).forEach(key=>{
           const fresh=APP[key]||[];
           const local=_localSnap[key]||[];
@@ -24889,11 +24941,13 @@ async function pushAppMeta(_pushRetry){
       // outra coisa (config, avaliações, scouting...) reescrevia 'games' por cima,
       // e só a comparação de riqueza evitava perder dados, não impedia a escrita em
       // si. Ver CLAUDE.md, incidente #3.
-      convocatorias:APP.convocatorias||[],
       schedule:APP.schedule||[],
-      // 'scouting' deixou de fazer parte deste blob a partir de 15/12/2026 — tem tabela
-      // dedicada própria (ver CLAUDE.md, incidente #5 — a lista ficou vazia mais de um
-      // mês sem ninguém reparar, exatamente o mesmo risco de 'games'/'trainings').
+      // 'scouting' e 'convocatorias' deixaram de fazer parte deste blob a partir de
+      // 15/12/2026 — têm tabela dedicada própria (ver CLAUDE.md, incidente #5 — a lista
+      // de scouting ficou vazia mais de um mês sem ninguém reparar, exatamente o mesmo
+      // risco de 'games'/'trainings'; 'convocatorias' tinha uma fusão campo-a-campo
+      // própria só para mitigar o mesmo risco, ver _mergeConvocatorias, agora sem
+      // chamadores).
       microcycles:APP.microcycles||[],
       sessions:APP.sessions||[],
       macrocycles:APP.macrocycles||[],
@@ -25065,6 +25119,18 @@ const _CLOUD_TABLE_SCHEMA={
   // mesmo padrão de trainings/games). Uma linha por jogadora em scouting.
   scouting:{cols:['id','name','pos','club','nat','age','height','foot','rating','notes','video','photo','added_at'],
     rename:{addedAt:'added_at'}},
+  // Convocatórias: tabela dedicada própria desde 15/12/2026 (mesmo pedido/dia do Incidente
+  // #5 — "resolve isso de vez e aproveita para resolver outras situações do género"). Até
+  // aqui vivia inteira dentro do blob `meta`, com uma fusão campo-a-campo própria
+  // (_mergeConvocatorias, agora sem chamadores) só necessária por causa disso — cada
+  // convocatória é agora a sua própria linha, upsert por id, imune ao overwrite do blob.
+  convocatorias:{cols:['id','game_id','team_id','date','time','notes','publish_at','athletes','lineup','subs','bancada',
+    'captain','vice_captain','formation','concentracao_local','concentracao_hora','transporte','refeicao_antes','refeicao_apos',
+    'palestra_pre_jogo_hora','palestra_pre_jogo_local','palestra_pre_aquecimento_hora','seen_by','rsvp','dj_checks'],
+    rename:{gameId:'game_id',teamId:'team_id',publishAt:'publish_at',viceCaptain:'vice_captain',
+      concentracaoLocal:'concentracao_local',concentracaoHora:'concentracao_hora',refeicaoAntes:'refeicao_antes',refeicaoApos:'refeicao_apos',
+      palestraPreJogoHora:'palestra_pre_jogo_hora',palestraPreJogoLocal:'palestra_pre_jogo_local',
+      palestraPreAquecimentoHora:'palestra_pre_aquecimento_hora',seenBy:'seen_by',djChecks:'dj_checks'}},
   // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
   // mesmo padrão de trainings/athletes/schedule_events). Uma linha por Jogo, upsert
   // por id disparado a partir de saveData() sempre que há um jogo "em vista"
