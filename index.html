@@ -12073,13 +12073,27 @@ function setScoutRating(v){document.getElementById('sf-rating').value=v;document
 function saveScout(){
   const name=document.getElementById('sf-name').value.trim();
   if(!name)return toast('Nome obrigatório','err');
-  const s={id:_editScoutId||uid(),name,pos:document.getElementById('sf-pos').value,club:document.getElementById('sf-club').value,nat:document.getElementById('sf-nat').value,age:+document.getElementById('sf-age').value||null,height:document.getElementById('sf-height').value,foot:document.getElementById('sf-foot').value,rating:+document.getElementById('sf-rating').value||0,notes:document.getElementById('sf-notes').value,video:document.getElementById('sf-video').value,addedAt:today()};
+  // sps-v263: fundir com o registo existente em vez de o reconstruir do zero (mesmo
+  // fix já aplicado a saveEvent() no sps-v182) — o formulário não tem campo de foto,
+  // por isso um "Guardar" numa edição estava a apagar silenciosamente a foto de
+  // qualquer jogadora que tivesse vindo de deleteAthlete() (essas têm `photo`).
+  const existing=_editScoutId?APP.scouting.find(x=>x.id===_editScoutId):null;
+  const s={...existing,id:_editScoutId||uid(),name,pos:document.getElementById('sf-pos').value,club:document.getElementById('sf-club').value,nat:document.getElementById('sf-nat').value,age:+document.getElementById('sf-age').value||null,height:document.getElementById('sf-height').value,foot:document.getElementById('sf-foot').value,rating:+document.getElementById('sf-rating').value||0,notes:document.getElementById('sf-notes').value,video:document.getElementById('sf-video').value,addedAt:(existing&&existing.addedAt)||today()};
   if(_editScoutId){const i=APP.scouting.findIndex(x=>x.id===_editScoutId);if(i>=0)APP.scouting[i]=s;}
   else APP.scouting.push(s);
-  saveData();_showScoutForm=false;_editScoutId=null;toast('Scout guardado ✓');renderScouting();
+  saveData();cloudUpsert('scouting',s);_showScoutForm=false;_editScoutId=null;toast('Scout guardado ✓');renderScouting();
 }
 function editScout(id){_editScoutId=id;_showScoutForm=true;renderScouting();}
-function deleteScout(id){if(!confirm('Apagar?'))return;_markDeleted('scouting',id);APP.scouting=APP.scouting.filter(s=>s.id!==id);saveData();toast('Apagado');renderScouting();}
+async function deleteScout(id){
+  if(!confirm('Apagar?'))return;
+  APP.scouting=APP.scouting.filter(s=>s.id!==id);
+  saveData();
+  // Tabela dedicada (ver CLAUDE.md, incidente #5) — eliminação direta na cloud, mesmo
+  // padrão de deleteTreino/deleteJogo. Já não precisa de _markDeleted: 'scouting' saiu
+  // do merge de staleness em pushAppMeta (não está no _localSnap).
+  if(_sync&&_supa){try{await _supa.from('scouting').delete().eq('id',id);}catch(err){_warnSyncFailure('scouting (apagar)',err);}}
+  toast('Apagado');renderScouting();
+}
 
 // ─── AVALIAÇÕES ───────────────────────────────────────────
 // Criteria from "Avaliação individual.xlsx"
@@ -21962,10 +21976,12 @@ async function deleteAthlete(id){
   if(!confirm('Remover '+at.name+' do plantel? Vai passar para Scouting.'))return;
   APP.athletes=APP.athletes.filter(a=>a.id!==id);
   if(!APP.scouting)APP.scouting=[];
-  APP.scouting.push({id:uid(),name:at.name,pos:at.pos||'',club:(APP.config.clubName||'Clube')+' (ex-)',nat:at.nat||'',age:ageYears(at.dob)||null,height:at.height||'',foot:at.foot||'',rating:0,notes:'Saiu do plantel em '+today()+'.'+(at.num?' Usava o nº'+at.num+'.':''),video:'',photo:at.photo||'',addedAt:today()});
+  const _exAthlete={id:uid(),name:at.name,pos:at.pos||'',club:(APP.config.clubName||'Clube')+' (ex-)',nat:at.nat||'',age:ageYears(at.dob)||null,height:at.height||'',foot:at.foot||'',rating:0,notes:'Saiu do plantel em '+today()+'.'+(at.num?' Usava o nº'+at.num+'.':''),video:'',photo:at.photo||'',addedAt:today()};
+  APP.scouting.push(_exAthlete);
   _purgeAthleteRefs(id);
   saveData();
   if(_sync&&_supa){try{await _supa.from('athletes').delete().eq('id',id);}catch(err){_warnSyncFailure('athletes (apagar)',err);}}
+  cloudUpsert('scouting',_exAthlete);
   toast('Atleta movida para Scouting ✓');
   closeMod();
   const ov=document.getElementById('athlete-profile-ov');if(ov)ov.remove();
@@ -24349,6 +24365,7 @@ async function forceSyncAll(){
     await upsertAll('schedule_events',APP.schedule);
     await upsertAll('training_plans',APP.trainingPlans);
     await upsertAll('trainings',APP.trainings);
+    await upsertAll('scouting',APP.scouting);
     await pushAppMeta();
     toast('✅ Sincronização completa!');
   }catch(e){console.error(e);toast('Erro na sincronização: '+e.message,'err');}
@@ -24579,6 +24596,10 @@ async function pullCloud(){
       // schedule_events: upsert linha a linha, imune ao overwrite do blob `meta`
       // inteiro.
       ['trainings','trainings',(d)=>APP.trainings=_applyPendingSyncGuard('trainings',d.map(r=>({...r,eventId:r.event_id,localConcentracao:r.local_concentracao,horaConcentracao:r.hora_concentracao,horaInicio:r.hora_inicio,horaFim:r.hora_fim,teamId:r.team_id,guestIds:r.guest_ids||[],exercises:r.exercises||{aquecimento:[],principal:[],jogo:[],retorno:[]},pdfImported:r.pdf_imported,pdfImportedAt:r.pdf_imported_at,pdfImportedName:r.pdf_imported_name})))],
+      // Scouting: tabela dedicada própria desde 15/12/2026 (ver CLAUDE.md, incidente #5 —
+      // mesmo padrão de trainings/games). Upsert linha a linha, imune ao overwrite do
+      // blob `meta` inteiro.
+      ['scouting','scouting',(d)=>APP.scouting=_applyPendingSyncGuard('scouting',d.map(r=>({...r,addedAt:r.added_at})))],
       // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
       // mesmo padrão de trainings/athletes). IMPORTANTE: os campos jsonb (liveSession,
       // playerPositions, etc.) mapeiam para `undefined` quando a coluna vem null/ausente
@@ -24705,7 +24726,11 @@ async function pullCloud(){
       // por pushAppMeta; deixá-lo sobrepor aqui fazia o pull reverter para dados desatualizados
       // sempre que a tabela schedule_events fosse editada fora do fluxo normal da app.
       if(m.convocatorias)APP.convocatorias=m.convocatorias;
-      if(m.scouting)APP.scouting=m.scouting;
+      // NOTA: scouting NÃO é lido daqui de propósito (15/12/2026) — tem tabela dedicada
+      // própria (ver array `pulls` acima), mesmo padrão de 'trainings'/'games'. Ver
+      // CLAUDE.md, incidente #5. pushAppMeta() deixou de enviar 'scouting' no payload
+      // do blob — este campo só continua a aparecer em clubs já sincronizados antes
+      // desta migração, como resíduo morto que nunca mais é escrito nem lido.
       if(m.microcycles)APP.microcycles=m.microcycles;
       if(m.sessions)APP.sessions=m.sessions;
       if(m.macrocycles)APP.macrocycles=m.macrocycles;
@@ -24800,11 +24825,12 @@ async function pushAppMeta(_pushRetry){
         const _localSnap={
           evaluations:APP.evaluations||[], evalPeriods:APP.evalPeriods||[],
           evalResponses:APP.evalResponses||[],
-          scouting:APP.scouting||[], microcycles:APP.microcycles||[], sessions:APP.sessions||[],
+          microcycles:APP.microcycles||[], sessions:APP.sessions||[],
           macrocycles:APP.macrocycles||[], mcTemplates:APP.mcTemplates||[]
           // exercises/gymSheets removidos daqui (01/09/2026), trainings removido daqui
-          // (15/09/2026), games removido daqui (15/09/2026) — já não fazem parte do
-          // meta blob, têm tabelas dedicadas com o seu próprio cloudUpsert por linha.
+          // (15/09/2026), games removido daqui (15/09/2026), scouting removido daqui
+          // (15/12/2026, incidente #5) — já não fazem parte do meta blob, têm tabelas
+          // dedicadas com o seu próprio cloudUpsert por linha.
           // 'games' em particular tinha aqui uma fusão por riqueza própria
           // (_gdMergeGamesForPush) só necessária porque o array inteiro vivia num
           // blob partilhado — com upsert por jogo (ver saveData()/saveJogo()) esse
@@ -24865,7 +24891,9 @@ async function pushAppMeta(_pushRetry){
       // si. Ver CLAUDE.md, incidente #3.
       convocatorias:APP.convocatorias||[],
       schedule:APP.schedule||[],
-      scouting:APP.scouting||[],
+      // 'scouting' deixou de fazer parte deste blob a partir de 15/12/2026 — tem tabela
+      // dedicada própria (ver CLAUDE.md, incidente #5 — a lista ficou vazia mais de um
+      // mês sem ninguém reparar, exatamente o mesmo risco de 'games'/'trainings').
       microcycles:APP.microcycles||[],
       sessions:APP.sessions||[],
       macrocycles:APP.macrocycles||[],
@@ -25033,6 +25061,10 @@ const _CLOUD_TABLE_SCHEMA={
   // ponto de gravação — 'exercises' vai completo (com 'drawing'), já não é cortado.
   trainings:{cols:['id','event_id','date','title','objetivo','local','local_concentracao','hora_concentracao','hora_inicio','hora_fim','duracao','jogadoras','notes','team_id','guest_ids','exercises','pdf_imported','pdf_imported_at','pdf_imported_name'],
     rename:{eventId:'event_id',localConcentracao:'local_concentracao',horaConcentracao:'hora_concentracao',horaInicio:'hora_inicio',horaFim:'hora_fim',teamId:'team_id',guestIds:'guest_ids',pdfImported:'pdf_imported',pdfImportedAt:'pdf_imported_at',pdfImportedName:'pdf_imported_name'}},
+  // Scouting: tabela dedicada própria desde 15/12/2026 (ver CLAUDE.md, incidente #5 —
+  // mesmo padrão de trainings/games). Uma linha por jogadora em scouting.
+  scouting:{cols:['id','name','pos','club','nat','age','height','foot','rating','notes','video','photo','added_at'],
+    rename:{addedAt:'added_at'}},
   // Jogos: tabela dedicada própria desde 15/09/2026 (ver CLAUDE.md, incidente #3 —
   // mesmo padrão de trainings/athletes/schedule_events). Uma linha por Jogo, upsert
   // por id disparado a partir de saveData() sempre que há um jogo "em vista"

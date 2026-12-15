@@ -7918,3 +7918,57 @@ campos. A correção definitiva (mesma já aplicada a `games`/`trainings`: tabel
 própria, upsert por linha) não foi pedida nem feita agora — só a reposição de dados. Fica
 registada como candidata, a confirmar com o Roger antes de avançar, tal como os incidentes
 anteriores.
+
+## sps-v263 (15/12/2026): `scouting` sai do blob `meta` — tabela dedicada própria (correção estrutural do Incidente #5)
+
+Logo depois da reposição de dados do Incidente #5 (acima), o Roger pediu a correção definitiva:
+"RESOLVE ISSO DE VEZ, E APROVEITA PARA RESOLVER OUTRAS SITUAÇÕES DO GENERO" — ou seja, tirar
+`scouting` do blob `meta` de vez (mesmo padrão já aplicado a `games`/`trainings`, Incidentes
+#2/#3), e aproveitar para olhar aos outros campos que ainda vivem lá (`evaluations`/
+`evalPeriods`/`evalResponses`, `convocatorias`, `microcycles`/`macrocycles`/`mcTemplates` —
+ver tarefas seguintes neste mesmo dia).
+
+**O que foi feito, mesmo padrão exato de `trainings` (Incidente #2):**
+- Tabela nova `public.scouting` (RLS `anon_all`), colunas: `id`, `club_id`, `name`, `pos`,
+  `club`, `nat`, `age` (integer), `height` (text — mesmo tipo de `athletes.height`, o campo
+  mistura string/número/vazio consoante a origem do registo), `foot`, `rating` (integer),
+  `notes`, `video`, `photo`, `added_at` (text, mesma convenção de datas do projeto).
+- As 18 entradas existentes (repostas minutos antes a partir do backup de 03/11, ver
+  Incidente #5) migradas por SQL direto para a tabela nova — confirmado 18/18.
+- `pullCloud()`: nova entrada no array `pulls` para `scouting` (com `_applyPendingSyncGuard`,
+  mesmo padrão das outras ~25 tabelas); deixou de ler `m.scouting` do blob `meta`.
+- `pushAppMeta()`: `scouting` removido do objeto `meta` construído e do `_localSnap` da
+  fusão de staleness.
+- `_CLOUD_TABLE_SCHEMA`: nova entrada `scouting` (13 colunas, só `addedAt`→`added_at` precisa
+  de rename).
+- `saveScout()`/`deleteScout()`/`deleteAthlete()` (os 3 pontos de escrita de Scouting)
+  passaram a chamar `cloudUpsert('scouting',...)` ou `_supa.from('scouting').delete()`
+  diretamente, mesmo padrão de `saveTreinoPatch`/`deleteTreino`. `deleteScout` passou a
+  `async`, já não precisa de `_markDeleted` (mesmo motivo do `deleteTreino`/`deleteJogo`).
+  `forceSyncAll()` ganhou `upsertAll('scouting', APP.scouting)`.
+
+**Bug apanhado de passagem (mesma família do `saveEvent` do sps-v182) — `saveScout()`
+reconstruía o registo do zero a partir só dos campos do formulário**, que não inclui `photo`
+(o formulário nunca teve campo de foto — só as atletas movidas de `deleteAthlete()` para
+Scouting chegam com uma). Editar e guardar uma dessas entradas (ex: corrigir a posição ou a
+nota) apagava silenciosamente a foto, mesmo sem a pessoa tocar nesse campo. Mesma `addedAt`
+tinha o mesmo problema (era sempre reposta para "hoje" em qualquer edição, perdendo a data
+original de quando a jogadora entrou em Scouting). **Fix:** `saveScout()` passou a fazer
+*spread* do registo existente antes de aplicar os campos do formulário por cima — mesmo
+padrão já usado em `saveEvent()` (sps-v182) — preservando `photo`/`addedAt` (e qualquer
+campo futuro sem input dedicado) intactos numa edição.
+
+SW bump para `sps-v263`. Testado: `node --check` ao ficheiro inteiro; novo harness em Node
+(`test_scouting_v263.js`, `saveScout`/`deleteScout`/`deleteAthlete` extraídas do próprio
+ficheiro, mais o mapeamento real de `_CLOUD_TABLE_SCHEMA.scouting`) — 23 verificações: o
+mapeamento `addedAt↔added_at` nos dois sentidos, edição preserva `photo`/`addedAt` (o teste
+central deste fix), criação de entrada nova funciona normalmente, `deleteScout` já não chama
+`_markDeleted` e chama o `delete` direto na Supabase com o id certo, e `deleteAthlete` continua
+a mover a atleta para Scouting (com foto) e chama `cloudUpsert('scouting',...)` além do delete
+em `athletes`. Suites de regressão pré-existentes (sps-v259/v260/v261/v262) re-corridas sem
+alterações, continuam todas a passar.
+
+**Ainda por fazer:** nada pendente para `scouting` em si — risco eliminado na raiz, mesmo
+padrão de `games`/`trainings`. Seguem-se, ainda hoje, a pedido do Roger, os restantes campos
+do blob `meta`: `convocatorias`, `evaluations`/`evalPeriods`/`evalResponses`, e
+`microcycles`/`macrocycles`/`mcTemplates`/`sessions`.

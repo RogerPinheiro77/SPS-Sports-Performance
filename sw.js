@@ -1,7 +1,7 @@
 // SPS Sports Performance — Service Worker
 // Cache estratégico: app shell + CDN assets
 
-const CACHE = 'sps-v262';
+const CACHE = 'sps-v263';
 const ASSETS = [
   './',
   './index.html',
