@@ -21,6 +21,15 @@ Se `git status` mostrar a branch atrás do `origin/main`, ou com divergência,
 não continuar sem perceber porquê — pode ser sinal de que outra sessão (neste
 PC ou no outro) fez alterações entretanto.
 
+**Pedido explícito do Roger (17/12/2026):** como a partir de agora há CLI do
+Claude Code instalada tanto na "fabrica" como no PC de casa (ver secção mais
+abaixo), o Claude deve, no início de qualquer sessão de trabalho de código
+neste projeto — seja aqui na cloud (Cowork) ou numa sessão local — perguntar
+ao Roger em que PC está a trabalhar (fábrica ou casa) e lembrá-lo logo de
+correr `git fetch`/`git status`/`git pull` antes de começar, exatamente os
+3 comandos acima. Não assumir o PC a partir de sessões anteriores — perguntar
+sempre de novo, porque o Roger alterna entre os dois.
+
 ## Antes de terminar a sessão
 
 1. `git status` — confirmar que não há alterações relevantes por commitar.
